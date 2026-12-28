@@ -2,7 +2,7 @@
 
 Trim, fade and stretch clips.
 
-0.3.14 · HK 3.4 beta 27 · R246 · OP-1 original
+0.3.15 · HK 3.4 beta 27 · R246 · OP-1 original
 
 [Download clipeditor.knl](dist/clipeditor.knl?raw=true) · [Guide](https://nicolasfpauly.github.io/Qennel/knl/#clipeditor) · [Library](https://github.com/nicolasfpauly/library.knl)
 
@@ -37,7 +37,11 @@ The dotted outline marks the original clip on Tape. The solid frame shows the ed
 
 Install [clipeditor.knl](dist/clipeditor.knl?raw=true) in Qennel and press **T1** on the OP-1 to confirm and restart. The standard build runs on Hundekraft 3.4 beta 27. Library and Dictate are optional. Try Drop on a duplicate first.
 
-The separate NFP build in `dist/nfp` is an older version (0.1.6).
+This repository ships one standard build. NFP Transfer 4.9.0 (based on HK 3.4 beta 25) lacks the Tape marker API required by Clip Editor. Use HK 3.4 beta 27 for this version.
+
+### 0.3.15
+
+The transport icons now use a lossless palette. A smaller text cache and removal of the old built-in browser reduce memory use. Tested in the host simulator across all three display sizes. [0.3.14](https://github.com/nicolasfpauly/clipeditor.knl/blob/adb14e8b12874e62920ccc97fe01f305cc1a7e42/dist/clipeditor.knl?raw=true) is the last build tested on hardware.
 
 ## Credits
 

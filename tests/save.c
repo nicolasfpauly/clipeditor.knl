@@ -8,18 +8,13 @@
 #include <stdint.h>
 int op1_out_post_set2(void (*fn)(int16_t *,int16_t *));
 #include "pair/clipeditor/clipeditor.c"
-const kn_fat_dev_t kn_img_dev={0};
 int32_t op1_tape_bpm10(void){return 1200;}
-static int longclip,failread,noheap;
-static int transport, selected_track=2, active_files, pos, copies, mask, close_calls, last, removed;
-static int tape_id=1, use_clip, name_auto, saved, file3, writing, filefail, names, tape_reads, tape_writes;
-static int32_t head, read_start, read_len;
-static int16_t saved_audio[70000];
-static char name2[15]="beat",name3[15];
+static int noheap,transport,selected_track=2,active_files,copies,mask;
+static int tape_id=1,saved,names,tape_writes;
+static int32_t head;
+static int16_t saved_audio[70000],clipboard[128];
 static void (*name_done)(const char*,int);
-static int special;static int16_t external[128];static int16_t clip[128], clipboard[128],work_audio[128];
-static int fpos[5],flen[5],fopen_mock[5],clock_count=-1;
-static int owns,style=1,positive,done_tick;
+static int clock_count=-1,owns,positive,done_tick;
 void op1_edit_owns_turns(int on){owns=on;}
 static const char *clock_word;
 void op1_save_clock_show(int kind,int slot,int count){clock_count=count;if(count>0)positive++;if(count==-2)done_tick++;}
@@ -44,9 +39,6 @@ int op1_clipboard_write(int ch,int32_t n){assert(n>0&&n<=128);copies++;mask=ch;r
 int16_t *op1_clipboard_slot(int ch){assert(ch==selected_track);return clipboard;}
 static void step(void){for(int i=0;i<5;i++)event(OP1_EV_SERVICE,0);}
 static int k(int code,int pressed,int shift){op1_input e={.type=OP1_IN_KEY,.code=code,.pressed=pressed,.shift=shift,.mode=2};return input(&e);}
-static int mock_open_dir(const char*p){return 0;}
-static const char *mock_next(int*t,int*z){return 0;}
-static void mock_close_dir(void){}
 int32_t op1_setting_value(const char*f,const char*k){return 0;}
 int32_t op1_setting_get(const char*f,const char*k,int32_t d){return d;}
 void op1_setting_set(const char*f,const char*k,int32_t v){}

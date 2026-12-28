@@ -10,8 +10,6 @@
 #include "../../op1_synth.h"
 #include "../../op1_feature.h"
 #include "../../op1_feature_tape.h"
-#define SF_SHARED
-#include "../../screens/stroke_font.h"
 #ifndef OP1_HOST
 #include "../../seq/seq_text.h"
 #endif
@@ -117,18 +115,7 @@ static void out_post(int16_t *l, int16_t *r);
 static volatile uint8_t shift_held;
 #include "loop.c"
 #include "pair.h"
-#include "inbox.h"
-#ifndef OP1_HOST
-#define EXCHANGE_OUT
-#ifdef CLIPEDITOR_NFP
-extern int kn_nfp_register(int,void (*)(int,const kn_fat_dev_t*),int (*)(void));
-extern int kn_bank_busy(void);
-#endif
-#endif
-#include "exchange.h"
-#include "reel_disk.h"
 #include "storage.h"
-#include "detach.h"
 #ifdef OP1_HOST
 static int disk_active_test;
 #define TE_USB_ACTIVE disk_active_test

@@ -17,6 +17,22 @@ static void check_fixed(void){
  for(int panel=0;panel<3;panel++){
   cl_host_rows=(int[]){320,376,400}[panel];cl_host_cols=cl_host_rows/2;
   assert(cl_init(NULL));lt_reset();lt.grid=2;
+   // Reference frames from 0.3.14, before palette packing.
+   static const uint32_t expected[3][6]={
+    {824259665u, 649995479u, 1826015933u, 2543623131u, 1106781965u, 663492587u},
+    {704648469u, 3339021743u, 2623617918u, 4206368416u, 1001794973u, 2145276343u},
+    {4284445352u, 2273726146u, 1498492189u, 2853537879u, 256491231u, 1878388229u},
+   };
+   for(int mode=0;mode<6;mode++){
+    memset(cl_host_frame,0,sizeof cl_host_frame);
+    lt.loop=mode&1;lt.metro=mode>=2;lt.clock=mode>=4?lt.beat:0;
+    lt_transport();
+    uint32_t h=2166136261u;
+    for(int x=0;x<cl_rows;x++)for(int y=0;y<cl_cols;y++)
+     h=(h^cl_host_frame[x*256+y])*16777619u;
+    assert(h==expected[panel][mode]);
+   }
+   lt.loop=1;lt.metro=lt.clock=0;
   for(int i=0;i<4;i++){
    lt.zoom=i==3?-6:0;info_alpha=i==0?0:i==3?6:15;lt.stretch=i==2;
    lt.rate=lt.rawrate=65536;

@@ -15,6 +15,9 @@ static int ce_prefix(const char *s,const char *prefix){
     while(*prefix)if(*s++!=*prefix++)return 0;
     return 1;
 }
+static int raw_ext(const char*s,int n){
+    return n>4&&s[n-4]=='.'&&(s[n-3]|32)=='r'&&(s[n-2]|32)=='a'&&(s[n-1]|32)=='w';
+}
 static int ce_writable(const char *path){
     int n=blen(path);
     return n<120 && raw_ext(path,n) &&

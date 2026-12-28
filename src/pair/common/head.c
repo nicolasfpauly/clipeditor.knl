@@ -171,13 +171,20 @@ static void wave_draw(int first,int last,int mid,int span,int a,int b){
 static int lt_x(int pos,int mid,int span){return 160+(int)(((int64_t)(pos-mid)*290)/span);}
 #include "assets/transport.h"
 static void lt_transport(void){
- const uint16_t *const *set=cl_rows==320?panels320:cl_rows==376?panels376:panels400;
+ const uint8_t *const *set=cl_rows==320?panels320:cl_rows==376?panels376:panels400;
+ const uint16_t *palette=cl_rows==320?palette320:cl_rows==376?palette376:palette400;
  for(int i=0;i<3;i++){
   if((i==1&&!lt.loop)||(i==2&&!lt.metro))continue;
-  const uint16_t *p=set[i==2?2+((lt.clock/lt.beat)&1):i];
-  for(;p[1];p+=2){
-   int x=p[0]>>6,y=p[0]&63;
-   if(y<cl_cols)cl_fb[(cl_rows-1-x)*256+y]=p[1];
+  const uint8_t *p=set[i==2?2+((lt.clock/lt.beat)&1):i];
+  while(*p){
+   int count=p[0],pos=p[1]+(p[2]<<8);
+   p+=3;
+   int x=pos>>6,y=pos&63;
+   if(x<cl_rows&&y+count<=cl_cols){
+    uint16_t *dst=cl_fb+(cl_rows-1-x)*256+y;
+    for(int k=0;k<count;k++)dst[k]=palette[p[k]];
+   }
+   p+=count;
   }
  }
 }
