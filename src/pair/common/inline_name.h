@@ -17,7 +17,7 @@ static struct {
 } ce_name;
 static int lib_name_open(const char *label,const char *initial,void (*done)(const char *,int)){
     if(ce_name.active)return 0;
-    ce_bind_profile();
+    dc_close();ce_bind_profile();
     int n=0;
     while(n<LIB_NAME&&initial[n]){ce_name.name[n]=initial[n];n++;}
     ce_name.name[n]=0;ce_name.cursor=n?n-1:0;

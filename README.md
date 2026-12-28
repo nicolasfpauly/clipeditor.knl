@@ -2,11 +2,11 @@
 
 Trim, fade and stretch clips.
 
-0.3.8 · HK 3.4 beta 27 · R246 · OP-1 original
+0.3.14 · HK 3.4 beta 27 · R246 · OP-1 original
 
 [Download clipeditor.knl](dist/clipeditor.knl?raw=true) · [Guide](https://nicolasfpauly.github.io/Qennel/knl/#clipeditor) · [Library](https://github.com/nicolasfpauly/library.knl)
 
-<img src="images/shift.png" alt="Trim points and fades" width="640">
+<img src="images/shift.png" alt="Clip Editor showing the original dotted outline, trimmed clip and fade curves" width="640">
 
 ## Controls
 
@@ -21,9 +21,11 @@ Turn white for speed. Click to switch between pitch and time stretch at the same
 |Encoder|Turn|Shift + turn|Click|Shift + click|
 |---|---|---|---|---|
 |Blue|Scrub, hold and turn to zoom|IN|—|—|
-|Green|Move trimmed window inside source|Fade in|—|Save new Library copy|
+|Green|Slide the selection, hold and turn to pan|Fade in|—|Save new Library copy|
 |White|Speed|Fade out|Pitch / stretch|Reset edit|
 |Orange|Gain|OUT|Metronome|—|
+
+The dotted outline marks the original clip on Tape. The solid frame shows the edit. When the two overlap, the dotted vertical edges and rounded corners mark the points that changed. Zoom with blue, then hold green and turn to inspect the waveform without moving the playhead or the trims.
 
 **Play** previews. **Stop** brakes. Use the arrows to scrub, Shift + arrows to jump between cues and Shift + Stop to change the grid.
 
@@ -33,7 +35,9 @@ Turn white for speed. Click to switch between pitch and time stretch at the same
 
 ## Install
 
-Install in Qennel and restart. Host tested only. Try Drop on a duplicate first.
+Install [clipeditor.knl](dist/clipeditor.knl?raw=true) in Qennel and press **T1** on the OP-1 to confirm and restart. The standard build runs on Hundekraft 3.4 beta 27. Library and Dictate are optional. Try Drop on a duplicate first.
+
+The separate NFP build in `dist/nfp` is an older version (0.1.6).
 
 ## Credits
 

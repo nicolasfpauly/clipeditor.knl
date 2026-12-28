@@ -43,12 +43,60 @@ static void check_fixed(void){
     te.s0=8500;te.s1=78600;lt.fi=16000;lt.fo=19200;shift_held=1;
     lt_draw(NULL);shift_held=0;lt.fi=lt.fo=0;te.s0=0;te.s1=te.a1;
    }
+   if(out&&!panel&&i==0&&getenv("CLIP_REFERENCE")){
+    if(getenv("CLIP_SHORT"))lt.zoom=-4;
+    lt.rate=lt.rawrate=getenv("CLIP_SHORT")?98304:49152;te.s0=6500;te.s1=77200;te.head=30000;
+    shift_held=1;lt_draw(NULL);shift_held=0;
+    te.s0=te.head=0;te.s1=te.a1;lt.rate=lt.rawrate=65536;
+   }
    if(out&&!panel)for(int y=0;y<160;y++)for(int u=0;u<320;u++){
     unsigned v=pixel_at(u,y);
     fputc((v>>11)*255/31,out);fputc(((v>>5)&63)*255/63,out);fputc((v&31)*255/31,out);
    }
   }
   edges[0].a=edges[0].b=edges[1].a=edges[1].b=0;
+  for(int ref=160;ref<=260;ref+=100){
+   cl_rect(NULL,0,0,320,160,cl_black);
+   reference_box(32,ref,32,200);
+   for(int x=32;x<=200&&x<ref-7;x++)
+    assert(!pixel_at(x,42)&&!pixel_at(x,130));
+   int right=panel_pos(ref),top=panel_pos(42),bottom=panel_pos(130);
+   int r=panel_pos(7);
+   assert(cl_host_frame[(cl_rows-1-right)*256+top+r]);
+   for(int dx=0;dx<=r;dx++)for(int dy=0;dy<=r;dy++){
+    int col=(cl_rows-1-right+dx)*256;
+    assert(cl_host_frame[col+top+dy]==cl_host_frame[col+bottom-dy]);
+    if(dx==r-2||dy==r-2)assert(!cl_host_frame[col+top+dy]);
+   }
+   assert(cl_host_frame[(cl_rows-1-right+2)*256+top+2]);
+   if(ref>200)assert(pixel_at(207,42)&&pixel_at(207,130));
+  }
+  for(int mode=0;mode<=1;mode++){
+   lt_reset();lt.stretch=mode;te.head=44100;
+   lt_draw(NULL);
+   for(int rate=32768;rate<=131072;rate*=2){
+    lt.rate=lt.rawrate=rate;te.s0=11025;te.s1=77175;
+    lt_draw(NULL);
+    assert(lt.view_mid==44100);
+    assert(lt_x(0,lt.view_mid,lt_span())==32&&lt_x(te.a1,lt.view_mid,lt_span())==288);
+    for(int side=0;side<2;side++){
+     int x=panel_pos(side?288:32),y=panel_pos(42)+panel_pos(7);
+     assert(cl_host_frame[(cl_rows-1-x)*256+y]);
+    }
+    assert(lt_x(te.s0+lt_length(),lt.view_mid,lt_span())==(rate==32768?448:rate==65536?256:160));
+   }
+  }
+  lt_reset();te.head=44100;lt.zoom=12;lt_draw(NULL);
+  int before_pan=lt.frame_mid;
+  assert(k(0x3c,1,0));assert(lt.green_down);
+  knob_open(1,2048,0);lt_draw(NULL);
+  assert(lt.frame_mid>before_pan);
+  int parked=lt.frame_mid;
+  assert(k(0x3c,0,0));lt_draw(NULL);
+  assert(!lt.green_down&&lt.frame_mid==parked);
+  assert(te.head==44100&&te.s0==0&&te.s1==88200&&!lt.fi&&!lt.fo);
+  k(0x3c,1,0);knob_open(1,-2048,0);k(0x3c,0,0);lt_draw(NULL);
+  assert(lt_distance(lt.frame_mid-before_pan)<=1);
   lt_reset();lt.grid=2;lt.zoom=-6;tape_base=88200;
   lt_draw(NULL);
   assert(pixel_at(64,141)==cl_565(c_grey)&&pixel_at(256,141)==cl_565(c_grey));
@@ -58,7 +106,7 @@ static void check_fixed(void){
   for(int i=0;i<80;i++){lt_speed(-1);lt_draw(NULL);assert(lt.view_mid==centre);}
   for(int stretch=0;stretch<=1;stretch++){
    lt_reset();lt.grid=2;lt.stretch=stretch;lt.rate=lt.rawrate=131072;lt_draw(NULL);
-   assert(pixel_at(stretch?96:160,141)==cl_565(c_white));
+   assert(pixel_at(96,141)==cl_565(c_white));
    if(stretch)assert(pixel_at(224,141)==cl_565(c_grey));
   }
   for(int z=-8;z<=30;z+=2){
@@ -69,7 +117,7 @@ static void check_fixed(void){
     k(0x3d,1,0);k(0x3d,0,0);lt_draw(NULL);
     assert(lt.frame_mid==m&&lt.frame_span==w&&lt.zoom==z);
     lt_speed(4);lt_draw(NULL);
-    if(!lt.stretch)assert(lt.frame_span==w);
+    assert(lt.frame_span==wave_span(lt_span()));
    }
   }
   puts("PASS 160 mode changes with fixed waveform width, centre and zoom");

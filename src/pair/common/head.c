@@ -28,13 +28,13 @@ static void stroke(void*r,int x,int y,int u,int v,const uint8_t*c){
 // Heights are in sixteenths of a native pixel. Only read resident audio.
 // Outside the cache interpolate neighbouring peak centres for narrow bins.
 static int wave_peak(int k){
- if(te_retiring||te_building||te.npk<1||!te.pk||!te.pk_lo)return 0;
+ if(te_retiring||te_building||te.npk<1||!te.pk)return 0;
  k=clampi(k,0,te.npk-1);
- return te.pk[k]>-te.pk_lo[k]?te.pk[k]:-te.pk_lo[k];
+ return te.pk[k];
 }
-static int wave_y(int lo,int hi,int detail){
+static int wave_y(int lo,int hi,int *exact){
  if(hi<=lo||lo<0||hi>te.a1||te_retiring||te_building)return 0;
- int peak=0,sum=0,pos=lo;
+ int peak=0,pos=lo;
  if(te.rb&&te.job==TE_J_NONE&&hi-lo<=320){
   while(pos<hi){
    int base=pos&~(TE_STEP-1);
@@ -42,13 +42,14 @@ static int wave_y(int lo,int hi,int detail){
    if(!data)break;
    int end=hi<base+TE_STEP?hi:base+TE_STEP;
    for(;pos<end;pos++){
-    int v=data[pos-base];sum+=v;
-    if(lt_distance(v)>peak)peak=lt_distance(v);
+    int v=data[pos-base];
+    if(v>peak)peak=v;
    }
   }
  }
+ *exact=pos==hi;
  if(pos!=hi){
-  detail=0;
+  peak=0;
   if(te.npk>0&&hi-lo<TE_PK){
    int q=clampi((lo+hi)/2-TE_PK/2,0,te.a1-1),k=q/TE_PK,t=q%TE_PK;
    peak=(wave_peak(k)*(TE_PK-t)+wave_peak(k+1)*t)/TE_PK;
@@ -59,13 +60,8 @@ static int wave_y(int lo,int hi,int detail){
  int centre=(lo+hi)/2;
  int gain=centre>=te.s0&&centre<te.s1?(lt_env(centre)*lt.level)>>15:32768;
  peak=(peak*gain)>>15;
- int height=clampi(peak*2180/(peak+23900),0,79*16);
+ int height=clampi((peak*(79*16)+16384)>>15,0,79*16);
  int y=126*16-height;
- if(detail){
-  int signed_pcm=clampi(((sum/(hi-lo))*gain)>>15,-32768,32767);
-  int sample=86*16-((signed_pcm*36)>>11);
-  y+=(sample-y)*detail/256;
- }
  return (y*cl_rows+160)/320;
 }
 // Cache source-space heights, never playback position or ring-buffer slots.
@@ -84,48 +80,17 @@ static void wave_prepare(int span){
  wc.a=a;wc.b=b;wc.fi=lt.fi;wc.fo=lt.fo;wc.level=lt.level;wc.job=te.job;
  for(int i=0;i<512;i++)wc.tag[i]=-1;
 }
-static int wave_cached(int key,int lo,int hi,int detail){
+static int wave_cached(int key,int lo,int hi){
  int i=key&511;
  if(wc.tag[i]==key)return wc.height[i];
- int y=wave_y(lo,hi,detail);
- // Never retain an empty bucket during initial scan.
+ int exact=0;
+ int y=wave_y(lo,hi,&exact);
+ // Retry narrow bins when the PCM page arrives. Keep resolved heights on scroll.
  if(!te_retiring&&!te_building&&te.job==TE_J_NONE&&
-   (detail ? (te.rb&&rb_find(lo&~(TE_STEP-1))) : hi<=te.pk_done)){
+   hi<=te.pk_done&&(exact||hi-lo>320)){
   wc.height[i]=y;wc.tag[i]=key;
  }
  return y;
-}
-static void wave_detail(int first,int last,int mid,int span,int a,int b){
- int x0=panel_pos(first),x1=panel_pos(last),width=panel_pos(290);
- int points[3]={0},prev=0,y=0;
- int start=panel_pos(a<0?0:a>320?320:a),stop=panel_pos(b<0?0:b>320?320:b);
- int origin=(int)(((int64_t)mid*width+span/2)/span)-cl_rows/2;
- int key0=origin+x0-1;
- int64_t phase=(int64_t)key0*span;
- int sample=(int)(phase/width),rem=(int)(phase%width);
- if(rem<0){rem+=width;sample--;}
- for(int x=x0-1;x<=x1+2;x++){
-  int key=clampi(origin+x,0,te.a1*2);
-  int s=clampi(sample,0,te.a1-1);
-  rem+=span;if(rem>=width){rem-=width;sample++;}
-  points[0]=points[1];points[1]=points[2];
-  points[2]=wave_cached(key,s,s+1,256);
-  int u=x-1;
-  if(u<x0)continue;
-  int next=(points[0]+6*points[1]+points[2]+4)/8;
-  if(u==x0){prev=y=next;continue;}
-  int l=(prev+y)/2,h=(next+y)/2;
-  if(l>h){int t=l;l=h;h=t;}
-  if(y<l)l=y;
-  if(y>h)h=y;
-  const uint8_t *colour=u-1>=start&&u-1<=stop?c_blue:ghost;
-  int weight=17;
-  for(int i=(l-weight)>>4;i<=(h+weight)>>4;i++){
-   int d=i*16;
-   ink_at(u-1,i,colour,weight-(d<l?l-d:d>h?d-h:0));
-  }
-  prev=y;y=next;
- }
 }
 // A strip of sixteen physical columns is sufficient for a rounded 3px step.
 // Max coverage at joins avoids bright beads where straight lines meet arcs.
@@ -156,58 +121,50 @@ static void snake_flush(int x,int a,int b){
   ink_at(x,i+32,x>=a&&x<=b?c_blue:ghost,col[i]);col[i]=0;
  }
 }
-// One circular 180 degree turn per active cell. Adjacent cells
-// share a vertical tangent. Phase belongs to the clip, not the view.
-static void snake_turn(int x,int r,int centre,int sign){
+// Round the two corners of a single step. At 3 px spacing the
+// neighbours meet in a semicircle only when both changes are tall.
+static void wave_step(int x,int y,int v,int r){
  static const int16_t unit[]={0,50,98,142,181,213,237,251,256};
+ int dir=v>y?1:-1;
+ snake_line(x,y+dir*r,x,v-dir*r);
  for(int i=0;i<=8;i++){
-  int dx=(r*unit[i]+128)>>8;
-  int y=centre+sign*((r*unit[8-i]+128)>>8);
-  snake_dot(x+r-dx,y);
-  snake_dot(x+r+dx,y);
+  int dx=r-((r*unit[i]+128)>>8);
+  int dy=dir*(r-((r*unit[8-i]+128)>>8));
+  snake_dot(x-dx,y+dy);
+  snake_dot(x+dx,v-dy);
  }
 }
 static void wave_draw(int first,int last,int mid,int span,int a,int b){
  if(te_retiring||te_building||te.a1<=0)return;
  wave_prepare(span);
- if(span<=290){wave_detail(first,last,mid,span,a,b);return;}
+ if(span<1||last<=first)return;
  // Keep every 3 px interval anchored to clip zero. Round only the translation.
  int shift=(int)(((int64_t)mid*290*cl_rows+(int64_t)span*160)/((int64_t)span*320))-cl_rows/2;
  int k0=shift>0?(int)(((int64_t)shift*320/cl_rows)/6)*2:0;
  if(k0>=2)k0-=2;
  int x0=(int)(((int64_t)k0*3*cl_rows+160)/320)-shift,x1=panel_pos(last),flush=x0-2;
  int start=panel_pos(clampi(a,0,320)),end=panel_pos(clampi(b,0,320));
- int floor=(126*16*cl_rows+160)/320,top=panel_pos(47)*16;
- int join=0,started=0,prev=0,old=0,from=0;
+ int old=0,from=0;
  for(int k=k0;;k++){
   int x=k*3;
   int at=(int)(((int64_t)x*cl_rows+10)/20)-shift*16;
   int lo=(int)((int64_t)x*span/290);
-  int lastcell=lo>=te.a1;
-  int y=old;
-  if(!lastcell){
-   int hi=clampi((int)((int64_t)(x+3)*span/290),lo+1,te.a1);
-   y=wave_cached(k,lo,hi,0);
-  }else at=x1*16;
-  if(k==k0){prev=old=y;from=at;continue;}
-  if(at<=from)break;
-  int r=(at-from)/2;
-  int sign=(k&1)?-1:1;
-  // Put neighbouring arc centres on opposite sides of their shared
-  // midpoint. This preserves a monotone envelope without flat steps.
-  int centre=old;
-  if((prev-old)*sign>0)centre=(old+prev)/2;
-  if(((old+y)/2-centre)*sign>0)centre=(old+y)/2;
-  centre=clampi(centre,top+r,floor-r);
-  int silent=old>=floor-1;
-  if(silent)centre=floor;
-  if(started)snake_line(from,join,from,centre);
-  if(silent)snake_line(from,centre,at,centre);
-  else snake_turn(from,r,centre,sign);
-  join=centre;started=1;
+  if(lo>=te.a1){
+   if(k>k0&&from<x1*16)snake_line(from,old,x1*16,old);
+   break;
+  }
+  int hi=clampi((int)((int64_t)(x+3)*span/290),lo+1,te.a1);
+  int y=wave_cached(k,lo,hi);
+  if(k==k0){old=y;from=at;continue;}
+  int r=lt_distance(old-y)/2;
+  int limit=(3*cl_rows+20)/40;
+  if(r>limit)r=limit;
+  if(r>at-from)r=at-from;
+  if(from<at-r)snake_line(from,old,at-r,old);
+  if(old!=y)wave_step(at,old,y,r);
+  from=at+r;old=y;
   while(flush<(at>>4)-2)snake_flush(flush++,start,end);
-  prev=old;old=y;from=at;
-  if(lastcell||at>(x1+5)*16)break;
+  if(at>(x1+5)*16)break;
  }
  while(flush<=x1+12)snake_flush(flush++,start,end);
 }
@@ -354,16 +311,50 @@ static void edge_draw(void *r,int mid,int span,int left,int right){
   }
  }
 }
+// Original duration on the Tape ruler. Clip the dashes, not the corners.
+static void reference_end(int edge,int radius,int dir){
+ if(edge < -radius||edge>320+radius)return;
+ int top=panel_pos(42),bottom=panel_pos(130),rad=panel_pos(radius);
+ int end=panel_pos(edge);
+ for(int y=top+rad;y<=bottom-rad;y++){
+  int d=y-top-rad;
+  if(bottom-rad-y<d)d=bottom-rad-y;
+  if((d+1)%6>=3)ink_at(end,y,c_white,7);
+ }
+ if(rad)for(int dx=-1;dx<=rad;dx++)for(int dy=-1;dy<=rad;dy++){
+  int x=rad-dx,y=rad-dy;
+  int a=7-lt_distance(x*x+y*y-rad*rad)*7/(2*rad);
+  if(a<=0)continue;
+  if(rad>=6&&((x>=2&&x<=3)||(y>=2&&y<=3)))continue;
+  ink_at(end+dir*dx,top+dy,c_white,a);
+  ink_at(end+dir*dx,bottom-dy,c_white,a);
+ }
+
+}
+static void reference_box(int left,int right,int a,int b){
+ if(right<=left||right<0||left>319||(a==left&&b==right))return;
+ int radius=clampi((right-left)/2,0,7);
+ int top=panel_pos(42),bottom=panel_pos(130);
+ for(int x=clampi(left+radius,0,320);x<right-radius&&x<320;x++){
+  if(x>=a&&x<=b)continue;
+  int along=x<a?x-left-radius+1:right-radius-x;
+  if((along-1)%6<3)continue;
+  for(int u=panel_pos(x);u<panel_pos(x+1);u++){
+   ink_at(u,top,c_white,7);ink_at(u,bottom,c_white,7);
+  }
+ }
+ if(left!=a)reference_end(left,radius,1);
+ if(right!=b)reference_end(right,radius,-1);
+}
 static void lt_draw(void*r){
- if(!lt.rate||!lt.beat||!te.a1)return;
+ if(!lt.rate||!lt.beat||!te.a1||!lt_length())return;
  int focus=lt.focus==1?te.s0:lt.focus==2?te.s1:te.head;
- int span=wave_span(lt_span());
- int window=lt.stretch?lt_time(span)-lt_time(0):span;
+ int window=lt_span(),span=wave_span(window);
  if(window<1)window=1;
  int mid=window>=te.a1?te.a1/2:clampi(focus,window/2,te.a1-window/2);
- // In stretch, keep the ruler anchored and move the audio relative to it.
+ // In both modes, keep the ruler anchored and move the audio relative to it.
  // Pan only as needed to follow the head or the handle being edited.
- if(lt.stretch&&lt_length()){
+ if(lt_length()){
   int at=lt_time(focus),margin=(int)(((int64_t)window*128+289)/290);
   if(window<te.a1)mid=clampi(at,window/2,te.a1-window/2);
   mid=clampi(mid,at-margin,at+margin);
@@ -374,12 +365,20 @@ static void lt_draw(void*r){
   lt.view_mid=mid;
   mid=lt_source(mid);
  }
- if(lt.pin&&lt.pin_focus==focus&&lt.pin_zoom==lt.zoom)mid=lt.pin_mid;
+ if(lt.pin&&lt.pin_zoom==lt.zoom&&(lt.pin_focus==focus||(lt.pin==2&&lt.green_down))){
+  mid=lt.pin_mid;
+  lt.view_mid=lt_time(mid);
+ }
  else lt.pin=0;
  lt.frame_mid=mid;lt.frame_span=span;lt.frame_focus=focus;
  int cursor=lt_x(te.head,mid,span);
  int left=lt_x(0,mid,span),right=lt_x(te.a1,mid,span);
- int a=lt_x(te.s0,mid,span),b=lt_x(te.s1,mid,span);
+ int in0=te.s0,out0=te.s1;
+ // Round the original duration once, so scrolling cannot change its width.
+ int origin=lt_x(0,lt.view_mid,window);
+ int original_end=origin+(int)(((int64_t)te.a1*290+window/2)/window);
+ int a=lt_x(in0,lt.view_mid,window),b=lt_x(in0+lt_length(),lt.view_mid,window);
+ if(in0+lt_length()==te.a1)b=original_end;
  uint32_t age=(CYCLES()|1)-lt.flash;
  int flash=lt.flash&&age<100000000u?4-(int)(age/25000000u):0;
  if(!flash)lt.flash=0;
@@ -387,22 +386,24 @@ static void lt_draw(void*r){
 
  ce_ruler ruler=ce_begin();
  union {float f;int i;} key={ruler.step};
- int values[]={lt.snap,info_alpha,edge_seq,ce_mark_count,key.i,lt.magnetic,lt.duration,lt.grid,lt.bpm10,lt_origin(),te.rb_at[0],te.rb_at[1],te.rb_at[2],te.rb_at[3],span,te.job,lt.blue,mid,te.head,te.s0,te.s1,lt.fi,lt.fo,lt.level,lt.rate,lt.stretch,lt.metro,lt.loop,lt.reverse,lt.beat,lt.clock/2048,flash,shift_held,te.pk_done,lt.focus};
+ int values[]={origin,original_end,a,b,lt.snap,info_alpha,edge_seq,ce_mark_count,key.i,lt.magnetic,lt.duration,lt.grid,lt.bpm10,lt_origin(),te.rb_at[0],te.rb_at[1],te.rb_at[2],te.rb_at[3],span,te.job,lt.blue,mid,te.head,te.s0,te.s1,lt.fi,lt.fo,lt.level,lt.rate,lt.stretch,lt.metro,lt.loop,lt.reverse,lt.beat,lt.clock/2048,flash,shift_held,te.pk_done,lt.focus};
  for(unsigned i=0;i<sizeof values/sizeof *values;i++)h=h*33+values[i];
  op1_screen_hash(0,h);
  cl_rect(r,0,0,320,160,cl_black);
  lt_transport();
  if(lt.reverse){stroke(r,25,2,20,6,c_white);stroke(r,20,6,25,10,c_white);}
  edge_draw(r,mid,span,left,right);
- clip_bed(left,right);
+ clip_bed(a,b);
 
  wave_draw(clampi(left,0,319),clampi(right,0,319),mid,span,a,b);
  for(int i=0;i<2;i++){
   int x=i?b:a,side=i?-1:1;
   const uint8_t*c=i?c_red:c_blue;
   if(x>=0&&x<320){stroke(r,x,47,x,126,c);stroke(r,x,47,x+side*7,47,c);}
-  if(shift_held){
-   int f=lt_x(i?te.s1-lt.fo:te.s0+lt.fi,mid,span);
+  int fade=i?lt.fo:lt.fi;
+  if(shift_held&&fade>0){
+   int f=lt_x(i?out0-fade:in0+fade,mid,span);
+   if(lt_distance(f-x)<2)continue;
    c=i?c_white:c_green;
    if(f!=x&&(f>=0||x>=0)&&(f<320||x<320)){
     int lo=clampi(x<f?x:f,0,319),hi=clampi(x>f?x:f,0,319);
@@ -450,10 +451,7 @@ static void lt_draw(void*r){
   if(x>=320)break;
   if(x>=0)grid_tick(x,j%bar?138:134,j%bar?1:2,pos>=te.s0&&pos<=te.s1?c_white:c_grey);
  }
- int ref=lt_x(lt_source(te.s1),mid,span);
- if(ref!=b&&ref>=15&&ref<=305)
-  for(int y=43;y<130;y+=6)
-   for(int v=panel_pos(y);v<panel_pos(y+2);v++)ink_at(panel_pos(ref),v,c_white,6);
+ reference_box(origin,original_end,a,b);
  for(int i=0;i<ce_mark_count;i++){
   int x=lt_x(lt_source(ce_marks[i]-base),mid,span);
   if(x<15||x>305)continue;

@@ -9,6 +9,8 @@
  * file, setting and clipboard call runs on the main loop (lib_service). */
 #define LIB_MAX 64
 #define LIB_NAME 14
+#define DC_ID 2
+#include "dict_client.h"
 #define LIB_CB_MAX 3969000                   /* the clipboard's 90 s */
 #define LIB_DIR "/yaffs2/user/cliplib"
 #define LIB_FEATURE "tapeedit"
@@ -208,7 +210,7 @@ static void lib_save_prompt_range(int direct)
     for(int n=2;n<=LIB_MAX+1&&lib_taken(lib_suggest,-1);n++){
         lib_suggest[8]='-';lib_u(lib_suggest+9,n);
     }
-    if(direct||track==EDIT_TRACK){lib_save_done(lib_suggest,1);return;}
+    if(direct||(track==EDIT_TRACK&&!voice)){lib_save_done(lib_suggest,1);return;}
     if(!lib_name_open("save clip",lib_suggest,lib_save_done))lib_save_reset();
 }
 static void lib_save_prompt(void) { if(te.t==EDIT_TRACK)te_stop_key();lib_save_prompt_range(0); }

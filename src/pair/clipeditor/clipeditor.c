@@ -155,6 +155,8 @@ static int knob_open(int knob, int delta, int sh)
 {
     if(te.t==EDIT_TRACK){
         if(lib.job||lib.cmd||lib_save_pending||edit_return)return 1;
+        if(!sh&&knob==1&&lt.green_down){lt_pan(delta);return 1;}
+        if(lt.pin==2&&delta)lt.pin=0;
         if(!sh&&knob==0){if(!lt.blue)lt_coast_cancel();lt_blue(delta);return 1;}
         lt_encoder(knob,delta,sh);return 1;
     }
@@ -344,6 +346,8 @@ static int input(const op1_input *in)
  if(in->type==OP1_IN_KEY&&in->code==0x0A&&in->pressed&&(hold_copy||lib_save_direct)){
     lift_chord=1;return 1;
  }
+ if(in->type==OP1_IN_KEY&&in->code==0x3C&&!in->pressed)lt.green_down=lt.pan_delta=0;
+ if(ce_name.active&&!ce_name.result&&dc_input(in))return 1;
  if(ce_input(in))return 1;
  if(library&&library->busy()){
     if(in->type==OP1_IN_KEY&&!in->pressed&&in->code<64&&taken[in->code]){taken[in->code]=0;return 1;}
@@ -454,7 +458,7 @@ static int input(const op1_input *in)
             case 0x11: lt.reverse^=1;te.last=lt.reverse?2:0;break;
             case 0x3E: if(!sh)lt.metro^=1;break;
             case 0x3D: if(sh)lt_reset();else {toggle_stretch();}op1_screen_redraw();break;
-            case 0x3C: if(sh)ce_save_press(1);break;
+            case 0x3C: if(sh)ce_save_press(1);else {lt.green_down=1;lt.pan_delta=0;}break;
             }
             return 1;
         }
@@ -505,6 +509,7 @@ static int input(const op1_input *in)
 static void service(void)
 {
     te_collect();
+    dc_service(ce_name.active&&!ce_name.result,ce_name.name,&ce_name.cursor);
     if(ce_name.active&&ce_name.result)ce_finish(ce_name.result==1);
     if(te_retiring)return;
 
@@ -548,7 +553,7 @@ static void event(int id, int32_t arg)
 
  if(ce_own_edit&&id==OP1_EV_TAPE_EDIT&&OP1_TAPE_EDIT_OP(arg)==OP1_TAPE_TOOL)return;
  if(id==OP1_EV_REGISTER){published=op1_link_publish("clipeditor.ui",1,&api,sizeof api)==0;return;}
- if(id==OP1_EV_BOOT_DONE){
+ if(id==OP1_EV_BOOT_DONE){dc_bind();
    bind_pair();
 #if defined(CLIPEDITOR_NFP) && !defined(OP1_HOST)
    if(!library)kn_nfp_register(0,no_disk,local_busy);

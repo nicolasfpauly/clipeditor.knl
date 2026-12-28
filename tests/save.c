@@ -92,7 +92,8 @@ static void start(void){lift_head=head=150;lift_track=2;lift_bank=1;tape_start()
 #include "views.h"
 #include "fixed.h"
 #include "gestures.h"
-int main(void){setbuf(stdout,NULL);
+#include "fake.h"
+int main(void){voice=&fake;assert(!k(0x2b,1,0));assert(!k(0x2b,0,0));voice=0;setbuf(stdout,NULL);
  for(int i=100;i<20100;i++)audio[i]=i;
  audio[30100]=42;memcpy(orig,audio,sizeof orig);
  start();assert(edges[1].a==30000&&edges[1].done==10000&&!edges[0].bin);edit_back();run();
@@ -117,7 +118,8 @@ int main(void){setbuf(stdout,NULL);
  start();lt.rate=32768;drop();assert(rows[0].stop==20100&&audio[30100]==42);
  start();lt.level=16384;lt.fi=lt.fo=250;
  int previous=tape_writes;
- green(1);assert(!ce_name.active);assert(saved&&edit_phase&&previous==tape_writes);
+ voice=&fake;green(1);assert(ce_name.active);speak();assert(!strcmp(ce_name.name,"loop"));k(0x3e,1,0);k(0x3e,0,0);step();assert(!ce_name.active&&!lib_save_pending);green(1);speak();assert(ce_name.active);puts("PASS Clip Editor voice cancel and preview");
+ green(1);assert(!ce_name.active);assert(saved&&edit_phase&&previous==tape_writes);voice=0;
  int copy=op1_file_open("1.raw",0);assert(copy>=0&&ce_read(copy,orig,20000));
  assert(!orig[0]&&!orig[19999]&&orig[1000]==audio[1100]/2);
  op1_file_close(copy);edit_back();run();

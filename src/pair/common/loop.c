@@ -8,7 +8,8 @@ static struct {
  int rate,rawrate,level,fi,fo,reverse,loop,stretch,metro,beat,clock,phase;
  int duration,rest,error;
  volatile int view_mid,view_lock,frame_mid,frame_span,frame_focus;
- int basis,ref_span,ref_rate,pin,pin_mid,pin_focus,pin_zoom;
+ int pin,pin_mid,pin_focus,pin_zoom;
+ int green_down,pan_delta;
  int slide_pos,slide_last,slide_length;
  int focus,raw[2],snap,cache[2],recent;
  volatile int wind,blue,tail,held;
@@ -23,6 +24,7 @@ static void lt_coast_cancel(void){
  coast.pending=coast.burst=coast.part=0;coast.lane=-1;
 }
 static void lt_release(void){
+ lt.green_down=lt.pan_delta=0;
  lt_coast_cancel();lt.tail=lt.held=0;
  lt.wind=lt.blue=lt.acc=lt.positioned=lt.resume=0;
  braking=0;te.scrub=0;
@@ -39,7 +41,6 @@ static void info_tick(void){
 }
 static int32_t ce_marks[32];
 static void lt_reset(void){
- lt.basis=lt.ref_span=lt.ref_rate=65536;
  lt.pin=lt.frame_span=0;
  ++wave_session;lt.view_lock=0;lt.view_mid=-2147483647;
  lt_release();lt.grid=lt.zoom=0;lt.slide_length=0;
@@ -126,27 +127,41 @@ static int lt_span(void){
  int span=(int)(n>>(24+z/6));
  return span<290?290:span;
 }
-// Latch the current view as the new unity reference on white push.
-// Pitch holds source width. Stretch scales only subsequent rate changes.
+// Both playback algorithms share one Tape scale. Include exact snapped duration.
 static int wave_span(int span){
- int64_t width=((int64_t)span*lt.ref_span+lt.basis/2)/lt.basis;
- if(lt.stretch)width=(width*lt.rate+lt.ref_rate/2)/lt.ref_rate;
- int limit=clampi(te.a1,290,0x7fffffff/20)*20;
- return width<1?1:width>limit?limit:(int)width;
+ int n=te.s1-te.s0,len=lt_length();
+ if(n<=0||len<=0)return span;
+ int64_t width=((int64_t)span*n+len/2)/len;
+ return width<1?1:width>0x7fffffff?0x7fffffff:(int)width;
+}
+// Manual pan in source coordinates. Never move the transport or selection.
+static void lt_pan(int delta){
+ int width=wave_span(lt_span());
+ if(width>=te.a1||!delta)return;
+ int focus=lt.focus==1?te.s0:lt.focus==2?te.s1:te.head;
+ int mid=lt.pin==2?lt.pin_mid:lt.frame_span==width?lt.frame_mid:focus;
+ int lo=width/2,hi=te.a1-(width-lo);
+ int64_t step=(int64_t)clampi(delta,-65536,65536)*width+lt.pan_delta;
+ lt.pan_delta=(int)(step%32768);
+ int pos=clampi(clampi(mid,lo,hi)+(int)(step/32768),lo,hi);
+ if(pos==lo||pos==hi)lt.pan_delta=0;
+ lt.view_lock=0;lt.pin_mid=pos;lt.pin_zoom=lt.zoom;lt.pin_focus=focus;lt.pin=2;
+ op1_screen_redraw();
 }
 static void toggle_stretch(void){
  int base=lt_span(),width=wave_span(base);
  lt.pin=lt.frame_span==width;
  lt.pin_mid=lt.frame_mid;lt.pin_focus=lt.frame_focus;lt.pin_zoom=lt.zoom;
- lt.ref_span=width;lt.basis=base;lt.ref_rate=lt.rate;
- lt.view_mid=lt_time(lt.pin_mid);lt.view_lock=0;
+
  lt.stretch^=1;info_alpha=0;
 }
 static int next_length(void){
  return tape_src>=0&&next_start>=te.a1?next_start:0;
 }
 static int edit_step(void){
- return clampi((wave_span(lt_span())+128)/256,1,2048);
+ int step_span=lt_span();
+ if(lt.stretch)step_span=(int)(((int64_t)step_span*lt.rate+32768)>>16);
+ return clampi((step_span+128)/256,1,2048);
 }
 static void lt_trim(int end,int d,int exact){
  lt.pin=0;lt.slide_length=0;lt.view_lock=0;
@@ -195,7 +210,7 @@ static void lt_trim(int end,int d,int exact){
  }
 }
 static void lt_speed(int d){
- if(d){if(lt.stretch)lt.pin=0;info_at=CYCLES();info_alpha=15;}
+ if(d){lt.pin=0;info_at=CYCLES();info_alpha=15;}
  // Keep the viewport in Tape time while the white encoder is moving.
  lt.view_lock=1;
  int x=lt.rawrate=clampi(lt.rawrate+d*512,16384,262144);
