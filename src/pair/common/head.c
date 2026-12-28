@@ -25,17 +25,6 @@ static void stroke(void*r,int x,int y,int u,int v,const uint8_t*c){
   for(int k=-1;k<=2;k++)ink_at(flat?a:b+k,flat?b+k:a,c,20-lt_distance(k*16-t));
  }
 }
-static void wheel(void*r,int x,int y,int rad,const uint8_t*c){
- (void)r;
- if(x < -rad-2||x>321+rad)return;
- int rr=panel_pos(rad);x=panel_pos(x);y=panel_pos(y);
- for(int i=-rr-1;i<=rr+1;i++)for(int j=-rr-1;j<=rr+1;j++){
-  int d=i*i+j*j;
-  int a=21-lt_distance(d-rr*rr)*8/rr;
-  if(d<=4)a=clampi(28-6*d,0,15);
-  ink_at(x+i,y+j,c,a);
- }
-}
 // Heights are in sixteenths of a native pixel. Only read resident audio.
 // Outside the cache interpolate neighbouring peak centres for narrow bins.
 static int wave_peak(int k){
@@ -235,16 +224,69 @@ static void lt_transport(void){
   }
  }
 }
-static void speed_label(int alpha){
+// Positions refer to the upper-right corner of the waveform bed.
+static void lt_measure_text(char *out,int samples,int bpm10,int bars){
+ int unit=bars?105840000:44100;
+ int64_t scaled=(int64_t)samples*(bars?bpm10:1);
+ if(unit<=0){out[0]=0;return;}
+ if(bars&&samples>0){
+  int parts=(int)((scaled+unit/32)/(unit/16));
+  int64_t delta=scaled-(int64_t)parts*(unit/16);
+  if(parts&&delta>=-bpm10&&delta<=bpm10){
+   if(parts==1){lib_cat(out,"1/16 bar");return;}
+   if(parts==2){lib_cat(out,"1/8 bar");return;}
+   if(parts==4){lib_cat(out,"1/4 bar");return;}
+   if(parts==8){lib_cat(out,"1/2 bar");return;}
+   if(parts==12){lib_cat(out,"3/4 bar");return;}
+   if(parts%16==0){
+    char *p=put_u(out,parts/16,1);
+    lib_cat(p,parts==16?" bar":" bars");return;
+   }
+  }
+ }
+ int v=(int)((scaled*100+unit/2)/unit);
+  char *p=put_u(out,v/100,1);*p++='.';p=put_u(p,v%100,2);
+ lib_cat(p,bars?" bars":"s");
+}
+#include "stretch.h"
+static void lt_badge(void){
+ int x0=panel_pos(240),y0=panel_pos(48),w=panel_pos(299)-x0,h=panel_pos(64)-y0;
+ const uint8_t *px=badge_px;
+ for(int y=0;y<h;y++){
+  int row=((2*y+1)*8/h)*59;
+  for(int x=0;x<w;x++){
+   int v=px[row+(2*x+1)*59/(2*w)];
+   if(v)cl_fb[(cl_rows-1-x0-x)*256+y0+y]=badge_rgb[v];
+  }
+ }
+}
+#include "readout.h"
+static void info_text(char *text){
+ if(!lt.stretch)lt_measure_text(text,lt_length(),lt.bpm10,0);
+ else{
+  int v=(lt.rate*100+32768)>>16;
+  char *p=text;*p++='x';p=put_u(p,v/100,1);*p++='.';put_u(p,v%100,2);
+ }
+}
+static void lt_readout(void *r){
+ (void)r;
+ if(lt.stretch)lt_badge();
+ int alpha=info_alpha;
  if(!alpha)return;
- const uint8_t (*glyph)[321]=cl_rows==320?speed320:cl_rows==376?speed376:speed400;
- int v=(lt.rate*100+32768)>>16,ids[]={lt.stretch?12:11,v/100,10,v/10%10,v%10};
- int x=panel_pos(268),y=panel_pos(49);
- for(int j=0;j<5;j++){
-  const uint8_t *g=glyph[ids[j]];
-  for(int k=0;k<320;k++)if(g[k+1])
-   ink_at(x+(k&15)-1,y+(k>>4),c_white,(g[k+1]*alpha+127)/255);
-  x+=g[0]+(j<3);
+ char text[20],label[20];info_text(text);put_s(label,text);
+ int x=lt.stretch?219:276,n=0;
+ while(label[n])x-=digits[digit_index(label[n++])].advance;
+ for(int i=0;i<n;i++){
+  const cl_glyph *g=&digits[digit_index(label[i])];
+  int small=label[i]=='S'||label[i]=='X';
+  for(int v=small?3:0;v<g->h;v++)for(int u=0;u<g->w;u++){
+   int row=small?(v-3)*g->h/(g->h-3):v;
+   int a=(coverage_digits[g->offset+row*g->w+u]*alpha+127)/255;
+   if(!a)continue;
+   for(int xx=panel_pos(x+u);xx<panel_pos(x+u+1);xx++)
+    for(int yy=panel_pos(50+v);yy<panel_pos(51+v);yy++)ink_at(xx,yy,c_white,a);
+  }
+  x+=g->advance;
  }
 }
 // Soft 2px tape-grey outline. Evaluate only the outer strips and corners.
@@ -282,32 +324,78 @@ static void scrub_ring(int sample){
     ink_at(i,j,c_blue,q);
  }
 }
+// The trim strokes use nearest-pixel projection, unlike filled rectangles.
+static void grid_tick(int x,int top,int width,const uint8_t *ink){
+ int start=panel_pos(x),bottom=panel_pos(144);
+ for(int u=0;u<width;u++)
+  for(int v=panel_pos(top);v<bottom;v++)ink_at(start+u,v,ink,15);
+}
+static void edge_draw(void *r,int mid,int span,int left,int right){
+ if(tape_src<0||!lt_length())return;
+ for(int side=0;side<2;side++){
+  const ce_edge *e=&edges[side];
+  if(e->b<=e->a)continue;
+  int l=lt_x(lt_source(e->a),mid,span),h=lt_x(lt_source(e->b),mid,span);
+  if(side&&l<right+3)l=right+3;
+  if(!side&&h>left-3)h=left-3;
+  if(l>=319||h<1||h<=l)continue;
+  clip_bed(clampi(l,-20,319),clampi(h,0,340));
+  int bin=e->bin;
+  if(!bin)continue;
+  int last=-1,prev=0;
+  for(int x=clampi(l+2,0,319);x<=h-2&&x<320;x+=3){
+   int t=lt_time(mid+(int)((int64_t)(x-160)*span/290));
+   int d=side?t-e->a:e->b-1-t;
+   int k=d/bin;
+   if(d<0||d>=e->done||(unsigned)k>=EDGE_N)continue;
+   int peak=e->pk[k],y=125-clampi(peak*136/(peak+94),0,76);
+   if(last>=0)stroke(r,last,prev,x,y,ghost);
+   last=x;prev=y;
+  }
+ }
+}
 static void lt_draw(void*r){
  if(!lt.rate||!lt.beat||!te.a1)return;
- int mid=lt.focus==1?te.s0:lt.focus==2?te.s1:te.head;
- int span=lt_span();
- // Pin the view at the clip edges so the full width remains useful.
- mid=span>=te.a1?te.a1/2:clampi(mid,span/2,te.a1-span/2);
+ int focus=lt.focus==1?te.s0:lt.focus==2?te.s1:te.head;
+ int span=wave_span(lt_span());
+ int window=lt.stretch?lt_time(span)-lt_time(0):span;
+ if(window<1)window=1;
+ int mid=window>=te.a1?te.a1/2:clampi(focus,window/2,te.a1-window/2);
+ // In stretch, keep the ruler anchored and move the audio relative to it.
+ // Pan only as needed to follow the head or the handle being edited.
+ if(lt.stretch&&lt_length()){
+  int at=lt_time(focus),margin=(int)(((int64_t)window*128+289)/290);
+  if(window<te.a1)mid=clampi(at,window/2,te.a1-window/2);
+  mid=clampi(mid,at-margin,at+margin);
+  if(lt.view_lock&&!te.play&&lt.view_mid!=-2147483647){
+   int locked=lt_source(lt.view_mid);
+   if(locked+span/2>0&&locked-span/2<te.a1)mid=lt.view_mid;
+  }
+  lt.view_mid=mid;
+  mid=lt_source(mid);
+ }
+ if(lt.pin&&lt.pin_focus==focus&&lt.pin_zoom==lt.zoom)mid=lt.pin_mid;
+ else lt.pin=0;
+ lt.frame_mid=mid;lt.frame_span=span;lt.frame_focus=focus;
  int cursor=lt_x(te.head,mid,span);
  int left=lt_x(0,mid,span),right=lt_x(te.a1,mid,span);
  int a=lt_x(te.s0,mid,span),b=lt_x(te.s1,mid,span);
- int flash=lt.flash&&(uint32_t)((CYCLES()|1)-lt.flash)<100000000u;
+ uint32_t age=(CYCLES()|1)-lt.flash;
+ int flash=lt.flash&&age<100000000u?4-(int)(age/25000000u):0;
  if(!flash)lt.flash=0;
  uint32_t h=0x18c00000u;
 
- int values[]={lt.grid,lt.speed_alpha,te.rb_at[0],te.rb_at[1],te.rb_at[2],te.rb_at[3],span,te.job,lt.blue,mid,te.head,te.s0,te.s1,lt.fi,lt.fo,lt.level,lt.rate,lt.stretch,lt.metro,lt.loop,lt.reverse,lt.beat,lt.clock/2048,flash,shift_held,te.pk_done,lt.focus};
+ ce_ruler ruler=ce_begin();
+ union {float f;int i;} key={ruler.step};
+ int values[]={lt.snap,info_alpha,edge_seq,ce_mark_count,key.i,lt.magnetic,lt.duration,lt.grid,lt.bpm10,lt_origin(),te.rb_at[0],te.rb_at[1],te.rb_at[2],te.rb_at[3],span,te.job,lt.blue,mid,te.head,te.s0,te.s1,lt.fi,lt.fo,lt.level,lt.rate,lt.stretch,lt.metro,lt.loop,lt.reverse,lt.beat,lt.clock/2048,flash,shift_held,te.pk_done,lt.focus};
  for(unsigned i=0;i<sizeof values/sizeof *values;i++)h=h*33+values[i];
  op1_screen_hash(0,h);
  cl_rect(r,0,0,320,160,cl_black);
  lt_transport();
- char text[20],*q;
- if(te.gain_db2){
-  int v=lt_distance(te.gain_db2);text[0]=te.gain_db2>0?'+':'-';
-  q=put_u(text+1,v/2,1);*q++='.';put_u(q,(v%2)*5,1);lib_cat(q,"dB");
-  cl_native(r,27,227,1,11,1,text,c_red,cl_black,70);
- }
  if(lt.reverse){stroke(r,25,2,20,6,c_white);stroke(r,20,6,25,10,c_white);}
+ edge_draw(r,mid,span,left,right);
  clip_bed(left,right);
+
  wave_draw(clampi(left,0,319),clampi(right,0,319),mid,span,a,b);
  for(int i=0;i<2;i++){
   int x=i?b:a,side=i?-1:1;
@@ -328,33 +416,70 @@ static void lt_draw(void*r){
    }
    if(f>=0&&f<320&&f!=x){
     for(int y=58;y<126;y+=5)cl_rect(r,f,y,1,2,ghost);
-    wheel(r,f,47,5,c);
+
    }
   }
  }
- speed_label(lt.speed_alpha);
+
  stroke(r,160,33,160,41,c_blue);
  if(cursor>=0&&cursor<320)stroke(r,cursor,42,cursor,134,c_blue);
  
- if(flash)wheel(r,lt_x(lt.snap,mid,span),49,8,c_white);
+
  if(shift_held)for(int i=0;i<te.non;i++){
   if(te.on[i]<mid-span||te.on[i]>mid+span)continue;
   cl_rect(r,lt_x(te.on[i],mid,span),127,2,2,c_grey);
  }
- // Project each beat independently to prevent cumulative pixel drift.
- int step=lt_grid_step(),bar=lt.grid==3?1:4<<lt.grid;
- int firstBeat=(mid-te.s0-span)/step-1;
- for(int j=firstBeat;;j++){
-  int x=lt_x(te.s0+j*step,mid,span);
+ // Thin subdivisions only when they fall on the same pixels.
+ int base=lt_origin(),bar=1<<lt.grid,stride=1;
+ int t0=lt_time(mid-(int)((int64_t)span*56/100)),t1=lt_time(mid+(int)((int64_t)span*56/100));
+ int first=lt_index(clampi(base+t0,0,tape_src>=0?0xf28000:0x3fffffff));
+ while((int64_t)lt_mark(stride)*290<lt_time(span)-lt_time(0))stride*=2;
+ first=first>4?first-4:0;
+ first-=first%stride;
+ // The graphics thread alone owns this checkpoint. Replay the native
+ // additions only when scrolling beyond it or changing tempo/division.
+ static ce_ruler checkpoint;
+ if(ruler.step&&checkpoint.step==ruler.step&&checkpoint.index<=first)ruler=checkpoint;
+ if(ruler.step){ce_tick(&ruler,first);checkpoint=ruler;}
+ if(tape_src<0&&t0<0)first=-(lt_index(-t0)/stride+1)*stride;
+ for(int j=first;;j+=stride){
+  int t=(j<0?-lt_mark(-j):ce_tick(&ruler,j))-base;
+  if(t>t1||(tape_src>=0&&t>0xf28000-base))break;
+  int pos=lt_source(t);
+  int x=lt_x(pos,mid,span);
   if(x>=320)break;
-  if(x>=0)cl_rect(r,x,j%bar?138:134,j%bar?1:2,j%bar?6:10,x>=a&&x<=b?c_white:c_grey);
+  if(x>=0)grid_tick(x,j%bar?138:134,j%bar?1:2,pos>=te.s0&&pos<=te.s1?c_white:c_grey);
  }
- int err=lt_length()%lt.beat;
- if(err<=1||err>=lt.beat-1)wheel(r,b,138,3,c_green);
+ int ref=lt_x(lt_source(te.s1),mid,span);
+ if(ref!=b&&ref>=15&&ref<=305)
+  for(int y=43;y<130;y+=6)
+   for(int v=panel_pos(y);v<panel_pos(y+2);v++)ink_at(panel_pos(ref),v,c_white,6);
+ for(int i=0;i<ce_mark_count;i++){
+  int x=lt_x(lt_source(ce_marks[i]-base),mid,span);
+  if(x<15||x>305)continue;
+  for(int v=panel_pos(42);v<panel_pos(130);v++)ink_at(panel_pos(x),v,c_white,4);
+  stroke(r,x-3,35,x,40,c_green);stroke(r,x,40,x+3,35,c_green);
+ }
+ // Preserve the tick itself. Brackets contract towards the snapped line.
+ if(flash){
+  int t=lt_time(lt.snap),x=lt_x(lt.snap,mid,span);
+  int tick=lt_nearest(t);
+  if((lt_distance(tick-t)<=2||(next_length()&&lt.snap==te.s1&&lt_length()==next_start))&&x>=0&&x<320){
+   int d=flash+2;
+   grid_tick(x-1,131,3,c_white);
+   for(int side=-1;side<=1;side+=2){
+    int u=x+side*d;
+    stroke(r,u+side*2,134,u,137,c_green);
+    stroke(r,u,137,u+side*2,140,c_green);
+   }
+  }
+ }
+
  cl_rect(r,15,150,290,2,rail);
  int start=(int)((int64_t)te.s0*290/te.a1),stop=(int)((int64_t)te.s1*290/te.a1);
  cl_rect(r,15+start,150,stop-start,2,c_green);
  scrub_ring(te.head);
+ lt_readout(r);
  if(te.job==TE_J_SCAN){
   cl_rect(r,15,156,290,2,rail);
   cl_rect(r,15,156,(int)((int64_t)te.pk_done*290/te.a1),2,c_white);

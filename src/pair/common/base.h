@@ -22,7 +22,8 @@
 #define KEY_DISPATCH ((void (*)(int, int))0x019B6C74)    /* KeyHandler::dispatch_key: the stock key, no filters */
 #define CYCLES() op1_cycles()
 #else
-#define KEY_DISPATCH(c, p) ((void)(c), (void)(p))
+static int host_lift_events;
+#define KEY_DISPATCH(c,p) ((void)((c)==0x0a?++host_lift_events:0))
 #define CYCLES() host_cycles
 static uint32_t host_cycles;
 #endif
@@ -30,7 +31,7 @@ static uint32_t host_cycles;
 #define KEY_SHIFT 0x26
 #define KEY_SCISSORS 0x0C
 
-/* Loop Tools is a read-only view; only Save Copy creates a file. */
+/* Loop Tools reads the source until an explicit commit. */
 #define EDIT_TRACK 4
 static int edit_fd=-1,edit_failed;
 static uint8_t hooked;
