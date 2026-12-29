@@ -3,13 +3,13 @@
  * only in the service thread. The metronome is never printed to disk. */
 enum { BRAKE_FRAMES=11025 };
 static volatile int braking;
-static int next_start;
+static int previous_end,next_start,context_left,context_right;
 static struct {
  int rate,rawrate,level,fi,fo,reverse,loop,stretch,metro,beat,clock,phase;
  int duration,rest,error;
  volatile int view_mid,view_lock,frame_mid,frame_span,frame_focus;
- int pin,pin_mid,pin_focus,pin_zoom;
- int green_down,pan_delta;
+ int offset,pan_mid,pin,pin_mid,pin_focus,pin_zoom;
+ int green_down,white_down,move_delta,pan_delta;
  int slide_pos,slide_last,slide_length;
  int focus,raw[2],snap,cache[2],recent;
  volatile int wind,blue,tail,held;
@@ -24,7 +24,7 @@ static void lt_coast_cancel(void){
  coast.pending=coast.burst=coast.part=0;coast.lane=-1;
 }
 static void lt_release(void){
- lt.green_down=lt.pan_delta=0;
+ lt.green_down=lt.white_down=lt.move_delta=lt.pan_delta=0;
  lt_coast_cancel();lt.tail=lt.held=0;
  lt.wind=lt.blue=lt.acc=lt.positioned=lt.resume=0;
  braking=0;te.scrub=0;
@@ -41,7 +41,7 @@ static void info_tick(void){
 }
 static int32_t ce_marks[32];
 static void lt_reset(void){
- lt.pin=lt.frame_span=0;
+ lt.offset=lt.pin=lt.frame_span=0;
  ++wave_session;lt.view_lock=0;lt.view_mid=-2147483647;
  lt_release();lt.grid=lt.zoom=0;lt.slide_length=0;
  braking=0;te_stop_key();
@@ -56,12 +56,14 @@ static int lt_length(void){
  if(lt.duration)return lt.duration;
  return (int)((((int64_t)(te.s1-te.s0)<<16)+lt.rate/2)/lt.rate);
 }
-// Selection IN stays on the unscaled Tape axis. OUT follows the rendered duration.
+// Source trims and Tape placement are independent. The original stays at zero.
+static int lt_in(void){return te.s0+(tape_src>=0?lt.offset:0);}
+static int lt_out(void){return lt_in()+lt_length();}
 static int lt_time(int sample){
  int n=te.s1-te.s0;
  if(n<=0)return sample;
  int64_t d=(int64_t)(sample-te.s0)*lt_length();
- return te.s0+(int)((d+(d<0?-n/2:n/2))/n);
+ return lt_in()+(int)((d+(d<0?-n/2:n/2))/n);
 }
 static int lt_distance(int x){return x<0?-x:x;}
 static void lt_pulse(int s){lt.snap=s;lt.flash=CYCLES()|1;}
@@ -91,7 +93,7 @@ static int lt_nearest(int pos){
 static int lt_source(int t){
  int n=lt_length();
  if(n<1)return te.s0;
- int64_t d=(int64_t)(t-te.s0)*(te.s1-te.s0);
+ int64_t d=(int64_t)(t-lt_in())*(te.s1-te.s0);
  return te.s0+(int)((d+(d<0?-n/2:n/2))/n);
 }
 static int ce_jump(int dir){
@@ -134,62 +136,111 @@ static int wave_span(int span){
  int64_t width=((int64_t)span*n+len/2)/len;
  return width<1?1:width>0x7fffffff?0x7fffffff:(int)width;
 }
-// Manual pan in source coordinates. Never move the transport or selection.
+// Tape pans in Tape frames. Library files stay within their source. Never move the transport or selection.
 static void lt_pan(int delta){
  int width=wave_span(lt_span());
- if(width>=te.a1||!delta)return;
+ if(!delta||(tape_src<0&&width>=te.a1))return;
  int focus=lt.focus==1?te.s0:lt.focus==2?te.s1:te.head;
  int mid=lt.pin==2?lt.pin_mid:lt.frame_span==width?lt.frame_mid:focus;
  int lo=width/2,hi=te.a1-(width-lo);
+ if(tape_src>=0){
+  width=lt_span();
+  mid=lt.pin==2?lt.pan_mid:lt.view_mid!=-2147483647?lt.view_mid:lt_time(focus);
+  lo=clampi(context_left<0?context_left:lt_in()-width/2,-tape_base,0);
+  int end=clampi(lt_out(),te.a1,0xf28000);
+  hi=context_right>end?context_right:end+width/2;
+  hi=clampi(hi,0,0xf28000-tape_base);
+ }
  int64_t step=(int64_t)clampi(delta,-65536,65536)*width+lt.pan_delta;
  lt.pan_delta=(int)(step%32768);
  int pos=clampi(clampi(mid,lo,hi)+(int)(step/32768),lo,hi);
  if(pos==lo||pos==hi)lt.pan_delta=0;
- lt.view_lock=0;lt.pin_mid=pos;lt.pin_zoom=lt.zoom;lt.pin_focus=focus;lt.pin=2;
+ lt.pan_mid=pos;lt.view_lock=0;lt.pin_mid=pos;lt.pin_zoom=lt.zoom;lt.pin_focus=focus;lt.pin=2;
  op1_screen_redraw();
 }
 static void toggle_stretch(void){
  int base=lt_span(),width=wave_span(base);
+ if(tape_src>=0&&lt.pin==2){lt.stretch^=1;info_alpha=0;return;}
  lt.pin=lt.frame_span==width;
  lt.pin_mid=lt.frame_mid;lt.pin_focus=lt.frame_focus;lt.pin_zoom=lt.zoom;
 
  lt.stretch^=1;info_alpha=0;
 }
 static int next_length(void){
- return tape_src>=0&&next_start>=te.a1?next_start:0;
+ return tape_src>=0&&next_start>=te.a1&&next_start>lt_in()?next_start-lt_in():0;
 }
 static int edit_step(void){
  int step_span=lt_span();
  if(lt.stretch)step_span=(int)(((int64_t)step_span*lt.rate+32768)>>16);
  return clampi((step_span+128)/256,1,2048);
 }
+// Intercept a fast turn once. A fresh turn from the seam can cross it.
+static int crosses_join(int from,int to,int target){
+ return (from<target&&to>=target)||(from>target&&to<=target);
+}
+static int lt_floor(void){return context_left<0?previous_end:-tape_base;}
+// Move the rendered selection as a unit. Only Drop writes to Tape.
+static void lt_move(int delta){
+ if(!delta||tape_src<0)return;
+ lt.move_delta+=clampi(delta,-65536,65536);
+ int steps=lt.move_delta/1024;lt.move_delta-=steps*1024;
+ if(!steps)return;
+ int step=clampi((lt_span()+128)/256,1,2048);
+ int from=lt_in(),len=lt_length(),lo=lt_floor(),hi=0xf23fa0-tape_base-len;
+ if(next_start&&hi>next_start-1)hi=next_start-1;
+ if(hi<lo)return;
+ int pos=clampi(from+steps*step,lo,hi),snap=-1;
+ if(lt.magnetic){
+  int join=next_start-len;
+  if(next_start&&join>=lo&&join<=hi&&from!=join&&
+    (crosses_join(from,pos,join)||lt_distance(pos-join)<step/2)){
+   pos=join;snap=te.s1;
+  }else if(pos==lo)snap=te.s0;
+  else{
+   int raw=pos,best=(step*3+3)/4;
+   for(int i=0;i<2;i++){
+    int d=i?len:0,q=lt_nearest(raw+d)-d,dist=lt_distance(q-raw);
+    if(q>=lo&&q<=hi&&dist<best&&q!=from){best=dist;pos=q;snap=i?te.s1:te.s0;}
+   }
+  }
+ }
+ lt.offset=pos-te.s0;lt.slide_length=0;lt.focus=0;
+ lt.pin=0;lt.view_lock=2;
+ if(lt.view_mid!=-2147483647){
+  int margin=(int)((int64_t)lt_span()*128/290);
+  lt.view_mid=clampi(lt.view_mid,pos-margin,pos+len+margin);
+ }
+ if(pos!=from&&snap>=0)lt_pulse(snap);else lt.flash=0;
+ op1_screen_redraw();
+}
 static void lt_trim(int end,int d,int exact){
- lt.pin=0;lt.slide_length=0;lt.view_lock=0;
+ int old_out=lt_out(),gap=next_length();
+ lt.pin=0;lt.slide_length=0;lt.view_lock=tape_src>=0&&lt.frame_span==wave_span(lt_span())?2:0;
  int min=te.a1<64?1:64;
  int lo=end?te.s0+min:0,hi=end?te.a1:te.s1-min;
+ if(!end&&tape_src>=0){
+  int avail=old_out-lt_floor();
+  int limit=te.s1-(int)(((int64_t)avail*lt.rate+32767)>>16);
+  lo=clampi(limit,0,te.s0);
+ }
  if(lt.focus!=end+1)lt.raw[end]=end?te.s1:te.s0;
  int s=lt.raw[end]=clampi(exact?te.head:lt.raw[end]+d,lo,hi);
  int join=0,caught=0,closest=s,best=clampi((edit_step()*3+3)/4,1,768);
- if(lt.magnetic&&!exact&&s!=lo&&s!=hi){
-  int q;
-  if(end){
-   int time=te.s0+(int)((((int64_t)(s-te.s0)<<16)+lt.rate/2)/lt.rate);
-   int mark=lt_nearest(time);
-   q=te.s0+(int)(((int64_t)(mark-te.s0)*lt.rate+32768)>>16);
-  }else q=lt_nearest(s);
-  if(end&&next_length()){
-   int candidate=te.s0+(int)(((int64_t)next_start*lt.rate+32768)>>16);
+ if(lt.magnetic&&!exact){
+  int q=lt_source(lt_nearest(lt_time(s)));
+  if(end&&gap){
+   int candidate=te.s0+(int)(((int64_t)gap*lt.rate+32768)>>16);
    int dist=lt_distance(candidate-s);
-   if(candidate>=lo&&candidate<=hi&&dist<best&&
-      (int64_t)(candidate-te.s0)*4>=next_start&&candidate-te.s0<=next_start*4){
-    best=dist;closest=candidate;caught=join=1;
+   int crossed=crosses_join(te.s1,s,candidate);
+   if(candidate>=lo&&candidate<=hi&&(crossed||(s!=lo&&s!=hi&&dist<best&&te.s1!=candidate))&&
+      (int64_t)(candidate-te.s0)*4>=gap&&candidate-te.s0<=gap*4){
+    best=0;lt.raw[1]=closest=candidate;caught=join=1;
    }
   }
-  for(int i=-1;i<te.non+ce_mark_count;i++){
+  if(!join&&s!=lo&&s!=hi)for(int i=-1;i<te.non+ce_mark_count;i++){
    if(i>=0&&i<te.non)q=te.on[i];
    if(i>=te.non){
-    q=ce_marks[i-te.non]-lt_origin();
-    if(end)q=te.s0+(int)(((int64_t)(q-te.s0)*lt.rate+32768)>>16);
+    q=lt_source(ce_marks[i-te.non]-lt_origin());
    }
    if(q<lo||q>hi||lt_distance(q-s)>=best)continue;
    best=lt_distance(q-s);
@@ -198,37 +249,46 @@ static void lt_trim(int end,int d,int exact){
   }
  }
  if(!exact&&closest!=(end?te.s1:te.s0)){
-  if(caught||((s==lo||s==hi)&&lt_nearest(end?lt_time(s):s)==(end?lt_time(s):s)))lt_pulse(closest);
+  if(caught||((s==lo||s==hi)&&lt_nearest(lt_time(s))==lt_time(s)))lt_pulse(closest);
   else lt.flash=0;
  }
  if(end)te.s1=closest;else te.s0=closest;
  lt.focus=exact?0:end+1;lt_bounds();
+ // IN changes the source window while the existing OUT stays on Tape.
+ if(!end&&tape_src>=0)lt.offset=old_out-lt_length()-te.s0;
  if(join){
   int64_t frames=(int64_t)(te.s1-te.s0)<<16;
-  lt.duration=next_start;lt.rate=(int)(frames/lt.duration);
+  lt.duration=gap;lt.rate=(int)(frames/lt.duration);
   lt.rawrate=lt.rate;lt.rest=(int)(frames-(int64_t)lt.rate*lt.duration);
  }
 }
 static void lt_speed(int d){
- if(d){lt.pin=0;info_at=CYCLES();info_alpha=15;}
+ if(d){if(tape_src<0||lt.pin!=2)lt.pin=0;info_at=CYCLES();info_alpha=15;}
  // Keep the viewport in Tape time while the white encoder is moving.
  lt.view_lock=1;
- int x=lt.rawrate=clampi(lt.rawrate+d*512,16384,262144);
+ int from=lt.rawrate,x=lt.rawrate=clampi(lt.rawrate+d*512,16384,262144);
  int len=te.s1-te.s0;
  int64_t frames=(int64_t)len<<16;
  int grid=lt_mark(lt_index((int)(frames/x)));
  int best=750,rate=x,duration=0;
  if(lt.magnetic){
-  // Compare in Q16 speed space. Retain the free encoder position to
-  // let the next deliberate detent escape. Prefer a gapless join on ties.
+  // Reset the encoder at a join so the next detent escapes even
+  // when the seam coincides with a beat or a standard speed.
+  int leaving=next_length()&&lt_out()==next_start&&d;
   int targets[]={next_length(),grid};
   for(int i=0;i<2;i++){
    int n=targets[i];
    if(n<2||frames<(int64_t)n*16384||frames>(int64_t)n*262144)continue;
    int target=(int)(frames/n),dist=lt_distance(target-x);
-   if(dist<best){best=dist;rate=target;duration=n;}
+   if(leaving&&n==targets[0])continue;
+   if(!i){
+    if(crosses_join(from,x,target)||(dist<best&&dist<lt_distance(from-target))){
+     best=0;lt.rawrate=rate=target;duration=n;break;
+    }
+   }else if(dist<best){best=dist;rate=target;duration=n;}
   }
   for(int v=16384;v<=131072;v*=2){
+   if(leaving&&(frames+v/2)/v==targets[0])continue;
    int dist=lt_distance(v-x);
    // Keep a sample-exact ruler or neighbour match when a ratio
    // would differ only by rounding a fractional frame.
@@ -236,7 +296,7 @@ static void lt_speed(int d){
    if(dist<best){best=dist;rate=v;duration=0;}
   }
  }
- if(rate!=lt.rate&&best<750)lt_pulse(te.s1);
+ if((rate!=lt.rate||duration!=lt.duration)&&best<750)lt_pulse(te.s1);
  lt.duration=duration;lt.rest=lt.error=0;
  if(duration)lt.rest=(int)(frames-(int64_t)rate*duration);
  lt.rate=rate;
@@ -248,16 +308,17 @@ static void lt_slide(int delta){
  int len=te.s1-te.s0,limit=te.a1-len;
  if(!limit||!delta)return;
  if(lt.slide_length!=len||lt.slide_last!=te.s0)lt.slide_pos=te.s0;
- int raw=lt.slide_pos=clampi(lt.slide_pos+delta,0,limit);
+ int floor=tape_src>=0?clampi(lt_floor()-lt.offset,0,te.s0):0;
+ int raw=lt.slide_pos=clampi(lt.slide_pos+delta,floor,limit);
 
  int best=clampi(lt.rate>>6,260,1800),start=raw,snap=-1;
  for(int edge=0;lt.magnetic&&edge<=1&&raw>0&&raw<limit;edge++){
-  int offset=edge?lt_length():0,anchor=raw+offset;
+  int offset=(edge?lt_length():0)+(lt_in()-te.s0),anchor=raw+offset;
   int target=lt_nearest(anchor),candidate=target-offset;
   for(int i=-1;i<te.non+ce_mark_count;i++){
    if(i>=0)candidate=i<te.non?te.on[i]-edge*len:ce_marks[i-te.non]-lt_origin()-offset;
    int distance=lt_distance(candidate-raw);
-  if(candidate<0||candidate>limit||distance>=best)continue;
+  if(candidate<floor||candidate>limit||distance>=best)continue;
   best=distance;start=candidate;snap=candidate+(edge?len:0);
   }
  }
@@ -286,7 +347,7 @@ static void lt_turn(int k,int d,int sh){
 }
 static int lt_turn_once(int k,int d,int sh){
  if(k==8){
-  lt.pin=0;
+  if(tape_src<0||lt.pin!=2)lt.pin=0;
   int old=lt.zoom;
   int dir=d<0?-1:1;
   for(int i=0;i<lt_distance(d)&&i<96;i++){
@@ -294,7 +355,7 @@ static int lt_turn_once(int k,int d,int sh){
    lt.zoom=clampi(lt.zoom+dir,-12,84);
   }
   op1_screen_redraw();
-  return old==lt.zoom;
+  lt.pin_zoom=lt.zoom;return old==lt.zoom;
  }
  unsigned before=lt.flash;
  int a=te.s0,b=te.s1,rate=lt.rate;
@@ -449,6 +510,7 @@ static void lt_shuttle(int16_t*l,int16_t*r){
  }
 }
 static void lt_start(void){
+ lt.pin=0;
  lt.view_lock=0;
  braking=0;te.scrub=0;lt.wind=lt.tail=lt.resume=0;
  if(!lt.positioned||te.head<te.s0||te.head>=te.s1)te.head=lt.reverse?te.s1-1:te.s0;

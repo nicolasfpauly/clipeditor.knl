@@ -33,9 +33,17 @@ static void gesture_tests(void){
  }
  lt_reset();assert(next_length()==30000);
  lt.rawrate=44032;lt_speed(-1);assert(lt_length()==30000);
- lt_reset();te.s0=1000;te.s1=16100;lt.rate=lt.rawrate=32768;
- lt_trim(1,-96,0);assert(te.s1==16000&&lt_length()==30000);
- assert(tape_base+lt_length()==rows[1].start&&!tape_writes);
+ lt_reset();lt_speed(-55);assert(lt_length()==30000);
+ lt_speed(-1);assert(lt_length()>30000);
+ lt_speed(12);assert(lt_length()==30000);
+ lt_speed(1);assert(lt_length()<30000);
+ lt_reset();lt.magnetic=0;lt_speed(-55);assert(lt_length()>30000);
+ lt_reset();te.s0=1000;te.s1=15600;lt.rate=lt.rawrate=32768;
+ lt_trim(1,-96,0);assert(te.s1==15500&&lt_length()==29000);
+ assert(tape_base+lt_out()==rows[1].start&&!tape_writes);
+ lt_trim(1,1000,0);assert(lt_out()>30000);
+ lt_trim(1,-4000,0);assert(lt_out()==30000);
+ lt_trim(1,-300,0);assert(lt_out()<30000);
  lt_reset();puts("PASS 0.25/0.5/1/2 detents, next clip via speed and OUT after trimming IN");
  green(0);assert(!lib.cmd&&!lib.job&&edit_phase==2&&!tape_writes);
  k(0x0b,1,1);k(0x0b,0,1);assert(!lib.cmd);

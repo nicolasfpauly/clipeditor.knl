@@ -152,8 +152,9 @@ static int knob_open(int knob, int delta, int sh)
 {
     if(te.t==EDIT_TRACK){
         if(lib.job||lib.cmd||lib_save_pending||edit_return)return 1;
-        if(!sh&&knob==1&&lt.green_down){lt_pan(delta);return 1;}
-        if(lt.pin==2&&delta)lt.pin=0;
+        if(knob==2&&lt.white_down){if(delta){lt.white_down=2;lt_pan(delta);}return 1;}
+        if(knob==1&&lt.green_down){lt_move(delta);return 1;}
+        if(lt.pin==2&&delta&&(tape_src<0||sh||!(knob==2||(knob==0&&lt.blue))))lt.pin=0;
         if(!sh&&knob==0){if(!lt.blue)lt_coast_cancel();lt_blue(delta);return 1;}
         lt_encoder(knob,delta,sh);return 1;
     }
@@ -340,7 +341,12 @@ static int input(const op1_input *in)
  if(in->type==OP1_IN_KEY&&in->code==0x0A&&in->pressed&&(hold_copy||lib_save_direct)){
     lift_chord=1;return 1;
  }
- if(in->type==OP1_IN_KEY&&in->code==0x3C&&!in->pressed)lt.green_down=lt.pan_delta=0;
+ if(in->type==OP1_IN_KEY&&in->code==0x3C&&!in->pressed)lt.green_down=lt.move_delta=0;
+ if(in->type==OP1_IN_KEY&&in->code==0x3D&&!in->pressed&&lt.white_down){
+    int tap=lt.white_down==1;lt.white_down=lt.pan_delta=0;
+    if(tap&&te.t==EDIT_TRACK&&!lib.job&&!lib.cmd&&!edit_return){toggle_stretch();op1_screen_redraw();}
+    return 1;
+ }
  if(ce_name.active&&!ce_name.result&&dc_input(in))return 1;
  if(ce_input(in))return 1;
  if(library&&library->busy()){
@@ -451,8 +457,8 @@ static int input(const op1_input *in)
             case 0x2E: lt_trim(1,0,1);break;
             case 0x11: lt.reverse^=1;te.last=lt.reverse?2:0;break;
             case 0x3E: if(!sh)lt.metro^=1;break;
-            case 0x3D: if(sh)lt_reset();else {toggle_stretch();}op1_screen_redraw();break;
-            case 0x3C: if(sh)ce_save_press(1);else {lt.green_down=1;lt.pan_delta=0;}break;
+            case 0x3D: if(sh)lt_reset();else {lt.white_down=1;lt.pan_delta=0;}op1_screen_redraw();break;
+            case 0x3C: if(sh)ce_save_press(1);else {lt.green_down=1;lt.move_delta=0;}break;
             }
             return 1;
         }

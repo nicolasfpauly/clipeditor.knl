@@ -128,11 +128,35 @@ int main(void){voice=&fake;assert(!k(0x2b,1,0));assert(!k(0x2b,0,0));voice=0;set
  green(1);assert(!ce_name.active);
  assert(ce_verify("2.raw",10000,ce_hash(0,orig+100,10000)));
  edit_back();run();
- start();te.s0=1000;te.s1=16100;lt.rate=lt.rawrate=32768;
- lt_trim(1,-96,0);assert(lt_length()==30000);drop();
+ start();te.s0=1000;te.s1=15600;lt.rate=lt.rawrate=32768;
+ lt_trim(1,-96,0);assert(lt_out()==30000);drop();
+ assert(rows[0].start==1100);
  assert(!edit_phase&&rows[0].stop==rows[1].start&&rows[1].start==30100);
  assert(!memcmp(audio+30100,orig+30100,10000*sizeof(int16_t)));
  puts("PASS Drop ends at next clip, all following samples unchanged");
+ // Simulate free Tape on both sides. Move to the next clip then back.
+ memset(audio,0,sizeof audio);rows[0].start=5000;rows[0].stop=25000;
+ for(int i=5000;i<25000;i++)audio[i]=i;
+ audio[30100]=42;memcpy(orig,audio,sizeof audio);
+ lift_head=head=5100;tape_start();run();assert(edit_phase==2);
+ k(0x3c,1,0);knob_open(1,65536,0);k(0x3c,0,0);
+ assert(lt_in()==5100&&lt_length()==20000&&lt_out()==next_start);
+ badset=1;drop();assert(edit_phase&&rows[0].start==5000&&rows[0].stop==25000);
+ assert(!memcmp(audio,orig,sizeof orig));
+ failwrite=2;drop();assert(edit_phase&&!memcmp(audio,orig,sizeof orig));
+ drop();assert(!edit_phase&&rows[0].start==10100&&rows[0].stop==30100);
+ for(int i=5000;i<10100;i++)assert(!audio[i]);
+ assert(!memcmp(audio+10100,orig+5000,40000)&&audio[30100]==42);
+ lift_head=head=10200;tape_start();run();assert(edit_phase==2);
+ lt.magnetic=0;lt_move(-65536);lt_move(-65536);
+ assert(lt_in()==-10100&&lt_length()==20000);
+ audio[50]=17;int writes=tape_writes;drop();
+ assert(edit_phase&&tape_writes==writes&&audio[50]==17);audio[50]=0;
+ drop();assert(!edit_phase&&rows[0].start==0&&rows[0].stop==20000);
+ assert(!memcmp(audio,orig+5000,40000)&&audio[30100]==42);
+ for(int i=20000;i<30100;i++)assert(!audio[i]);
+ assert(before_n==after_n);
+ puts("PASS move both ways, exact adjacency, occupied margin, rollback and undo bounds");
  assert(!active_files&&!ce_writable("/yaffs2/user/audio/preset_drum/1.raw"));
  puts("PASS: clip bounds, neighbours, reverse, shorten, extend, Undo hooks, rollback, Save As, Library");
 }
