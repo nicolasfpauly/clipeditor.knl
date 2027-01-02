@@ -50,9 +50,9 @@ The solid outline follows the edit. Dotted edges mark the original boundaries an
 
 ## Install
 
-Install [clipeditor.knl](dist/clipeditor.knl?raw=true) in Qennel and press **T1** on the OP-1 to confirm and restart. Built with the Hundekraft 3.4 beta 30 SDK. Library and Dictate are optional. Try Drop on a duplicate first.
+Install [clipeditor.knl](dist/clipeditor.knl?raw=true) in Qennel and press **T1** on the OP-1 to confirm and restart. Built with the Hundekraft 3.4 beta 35 SDK. Library and Dictate are optional. Try Drop on a duplicate first.
 
-This repository ships one standard build. NFP Transfer 4.9.0 (based on HK 3.4 beta 25) lacks the Tape marker API required by Clip Editor. Use HK 3.4 beta 30 for this build.
+This repository ships one standard build. NFP Transfer 4.9.0 (based on HK 3.4 beta 25) lacks the Tape marker API required by Clip Editor. Use HK 3.4 beta 35 for this build.
 
 ### 0.3.21
 
