@@ -1,8 +1,15 @@
 # Clip Editor
 
+## Beta 35 review
+
+Original OP-1 · HK 3.4 beta 35 · Blackfin GCC 7.3.0. Local SDK checks only. Hardware testing pending.
+
+- [clipeditor.knl](dist/clipeditor.knl?raw=true) · 113,914 bytes of RAM
+
+
 Trim, fade, stretch and reposition clips on the OP-1 original.
 
-0.3.21 · HK 3.4 beta 30 · OP-1 original
+0.3.30 · HK 3.4 beta 35 · OP-1 original
 
 [Download clipeditor.knl](dist/clipeditor.knl?raw=true) · [Guide](https://nicolasfpauly.github.io/Qennel/knl/#clipeditor) · [Library](https://github.com/nicolasfpauly/library.knl)
 

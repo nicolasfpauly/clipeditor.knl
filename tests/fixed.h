@@ -73,7 +73,7 @@ static void check_fixed(void){
     lt.pan_mid=i==0?-10000:84000;
     if(i>=2){lt_speed(-30);assert(lt_length()==104000);}
     if(i==3)lt_speed(-24);
-    lt.flash=0;info_alpha=0;
+    if(i!=2)lt.flash=0;info_alpha=0;
     lt_draw(NULL);
     next_start=saved_start;edges[1].a=89000;edges[1].b=132000;
     lt.view_lock=lt.rest=lt.pin=lt.duration=0;lt.rate=lt.rawrate=65536;tape_base=saved_base;
@@ -106,6 +106,22 @@ static void check_fixed(void){
   int in=lt_in(),duration=lt_length();
   k(0x3c,1,0);knob_open(1,-2048,0);k(0x3c,0,0);lt_draw(NULL);
   assert(lt_in()<in&&lt_length()==duration&&te.s0==4096&&te.s1==88200);
+  int prev=previous_end,next=next_start;
+  previous_end=-600;next_start=89000;
+  lt_reset();lt.zoom=-3;te.head=44100;lt_draw(NULL);
+  lt_move(-2048);lt_draw(NULL);assert(lt_in()==previous_end&&lt.flash);
+  int contact=lt_x(previous_end,lt.view_mid,lt_span());
+  assert(pixel_at(contact,80)==cl_565(c_white));
+  assert(pixel_at(contact+2,44)&&pixel_at(contact+2,128));
+  lt_trim(0,2500,0);lt_trim(0,-3000,0);lt_draw(NULL);
+  assert(lt_in()==previous_end&&lt.flash&&lt.snap==te.s0);
+  lt_reset();lt.zoom=-3;te.head=44100;lt_draw(NULL);
+  lt_turn(2,5,0);lt_draw(NULL);assert(lt_out()==next_start);
+  contact=lt_x(next_start,lt.view_mid,lt_span());
+  assert(pixel_at(contact,80)==cl_565(c_white));
+  host_cycles+=100000001u;lt_draw(NULL);
+  assert(!lt.flash&&pixel_at(contact,80)!=cl_565(c_white));
+  previous_end=prev;next_start=next;
   context_left=old_left;context_right=old_right;tape_base=0;
   edges[0].a=edges[0].b=edges[1].a=edges[1].b=0;
   for(int ref=160;ref<=260;ref+=100){

@@ -226,6 +226,7 @@ static void lt_badge(void){
 }
 #include "readout.h"
 static void info_text(char *text){
+ if(lt.info_kind){put_u(text,lt_distance(lt.info_kind==2?lt.semis:lt.curve),1);return;}
  if(!lt.stretch)lt_measure_text(text,lt_length(),lt.bpm10,0);
  else{
   int v=(lt.rate*100+32768)>>16;
@@ -240,6 +241,18 @@ static void lt_readout(void *r){
  char text[20],label[20];info_text(text);put_s(label,text);
  int x=lt.stretch?219:276,n=0;
  while(label[n])x-=digits[digit_index(label[n++])].advance;
+ if(lt.info_kind){
+  int value=lt.info_kind==2?lt.semis:lt.curve;
+  int cx=panel_pos(x-6),cy=panel_pos(55);
+  for(int d=-3;d<=3;d++){
+   if(value)ink_at(cx+d,cy,c_white,alpha);
+   if(value>0&&d)ink_at(cx,cy+d,c_white,alpha);
+  }
+  if(lt.info_kind==2){
+   for(int j=0;j<9;j++)ink_at(cx-8,cy+3-j,c_white,alpha);
+   for(int j=0;j<4;j++)for(int k=0;k<3;k++)ink_at(cx-11+j,cy+2+k,c_white,alpha);
+  }else for(int j=0;j<=10;j++)ink_at(cx-18+j,cy+5-(fade_shape(j*16384/10)*10>>15),c_white,alpha);
+ }
  for(int i=0;i<n;i++){
   const cl_glyph *g=&digits[digit_index(label[i])];
   int small=label[i]=='S'||label[i]=='X';
@@ -378,6 +391,22 @@ static void edge_draw(void *r,int window,int out){
   }
  }
 }
+// Follow the contour of the contacting end, including both quarter arcs.
+static void join_light(int edge,int dir,int width,int flash){
+ if(edge < -8||edge>327||width<2)return;
+ int x=panel_pos(edge),top=panel_pos(42),bottom=panel_pos(130);
+ int rad=panel_pos(clampi(width/2,1,7)),light=flash*4-1;
+ for(int y=top+rad;y<=bottom-rad;y++)
+  for(int dx=-1;dx<=1;dx++)ink_at(x+dx,y,c_white,dx?light/3:light);
+ for(int dx=-1;dx<=rad;dx++)for(int dy=-1;dy<rad;dy++){
+  int a=rad-dx,b=rad-dy;
+  int alpha=light-lt_distance(a*a+b*b-rad*rad)*light/(2*rad);
+  if(alpha>0){
+   ink_at(x+dir*dx,top+dy,c_white,alpha);
+   ink_at(x+dir*dx,bottom-dy,c_white,alpha);
+  }
+ }
+}
 static void lt_draw(void*r){
  if(!lt.rate||!lt.beat||!te.a1||!lt_length())return;
  int focus=lt.focus==1?te.s0:lt.focus==2?te.s1:te.head;
@@ -400,7 +429,7 @@ static void lt_draw(void*r){
   lt.view_mid=mid;
   mid=lt_source(mid);
  }
- if(lt.pin&&lt.pin_zoom==lt.zoom&&(lt.pin_focus==focus||(lt.pin==2&&lt.white_down))){
+ if(lt.pin&&lt.pin_zoom==lt.zoom&&(lt.pin_focus==focus||(lt.pin==2&&(lt.orange_down||lt.white_down)))){
   if(lt.pin==2&&tape_src>=0){lt.view_mid=lt.pan_mid;mid=lt_source(lt.pan_mid);}
   else{mid=lt.pin_mid;lt.view_mid=lt_time(mid);}
  }
@@ -421,7 +450,7 @@ static void lt_draw(void*r){
 
  ce_ruler ruler=ce_begin();
  union {float f;int i;} key={ruler.step};
- int values[]={origin,original_end,a,b,lt.snap,info_alpha,edge_seq,ce_mark_count,key.i,lt.magnetic,lt.duration,lt.grid,lt.bpm10,lt_origin(),te.rb_at[0],te.rb_at[1],te.rb_at[2],te.rb_at[3],span,te.job,lt.blue,mid,te.head,te.s0,te.s1,lt.fi,lt.fo,lt.level,lt.rate,lt.stretch,lt.metro,lt.loop,lt.reverse,lt.beat,lt.clock/2048,flash,shift_held,te.pk_done,lt.focus};
+ int values[]={lt.info_kind,lt.curve,lt.semis,origin,original_end,a,b,lt.snap,info_alpha,edge_seq,ce_mark_count,key.i,lt.magnetic,lt.duration,lt.grid,lt.bpm10,lt_origin(),te.rb_at[0],te.rb_at[1],te.rb_at[2],te.rb_at[3],span,te.job,lt.blue,mid,te.head,te.s0,te.s1,lt.fi,lt.fo,lt.level,lt.rate,lt.stretch,lt.metro,lt.loop,lt.reverse,lt.beat,lt.clock/2048,flash,shift_held,te.pk_done,lt.focus};
  for(unsigned i=0;i<sizeof values/sizeof *values;i++)h=h*33+values[i];
  op1_screen_hash(0,h);
  cl_rect(r,0,0,320,160,cl_black);
@@ -445,7 +474,7 @@ static void lt_draw(void*r){
     int prev=0;
     for(int u=lo;u<=hi;u++){
      int t=(int)(((int64_t)(u-x)*256)/(f-x));
-     int y=126-((79*t*t*(768-2*t))>>24);
+     int y=126-((79*fade_shape(t*64))>>15);
      if(u>lo)stroke(r,u-1,prev,u,y,c);
      prev=y;
     }
@@ -496,6 +525,10 @@ static void lt_draw(void*r){
  // Preserve the tick itself. Brackets contract towards the snapped line.
  if(flash){
   int t=lt_time(lt.snap),x=lt_x(lt.snap,mid,span);
+  if(tape_src>=0){
+   if(context_left<0&&lt.snap==te.s0&&lt_in()==previous_end)join_light(a,1,b-a,flash);
+   if(next_length()&&lt.snap==te.s1&&lt_out()==next_start)join_light(b,-1,b-a,flash);
+  }
   int tick=lt_nearest(t);
   if((lt_distance(tick-t)<=2||(tape_src>=0&&t==lt_floor())||(next_length()&&lt.snap==te.s1&&lt_out()==next_start))&&x>=0&&x<320){
    int d=flash+2;

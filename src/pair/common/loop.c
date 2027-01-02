@@ -3,12 +3,19 @@
  * only in the service thread. The metronome is never printed to disk. */
 enum { BRAKE_FRAMES=11025 };
 static volatile int braking;
+static int tape_controls;
+static volatile int scrub_speed;
+static void clip_profile(void){
+ tape_controls=op1_setting_get("browser","clipgest",0)==1; /* Keep the saved profile without a Settings row. */
+ scrub_speed=0;
+}
 static int previous_end,next_start,context_left,context_right;
 static struct {
  int rate,rawrate,level,fi,fo,reverse,loop,stretch,metro,beat,clock,phase;
  int duration,rest,error;
  volatile int view_mid,view_lock,frame_mid,frame_span,frame_focus;
  int offset,pan_mid,pin,pin_mid,pin_focus,pin_zoom;
+ int semis,curve,info_kind,turn_acc[4],orange_down;
  int green_down,white_down,move_delta,pan_delta;
  int slide_pos,slide_last,slide_length;
  int focus,raw[2],snap,cache[2],recent;
@@ -24,7 +31,9 @@ static void lt_coast_cancel(void){
  coast.pending=coast.burst=coast.part=0;coast.lane=-1;
 }
 static void lt_release(void){
- lt.green_down=lt.white_down=lt.move_delta=lt.pan_delta=0;
+ scrub_speed=0;
+ for(int i=0;i<4;i++)lt.turn_acc[i]=0;
+ lt.orange_down=lt.green_down=lt.white_down=lt.move_delta=lt.pan_delta=0;
  lt_coast_cancel();lt.tail=lt.held=0;
  lt.wind=lt.blue=lt.acc=lt.positioned=lt.resume=0;
  braking=0;te.scrub=0;
@@ -41,6 +50,7 @@ static void info_tick(void){
 }
 static int32_t ce_marks[32];
 static void lt_reset(void){
+ lt.semis=lt.curve=lt.info_kind=0;
  lt.offset=lt.pin=lt.frame_span=0;
  ++wave_session;lt.view_lock=0;lt.view_mid=-2147483647;
  lt_release();lt.grid=lt.zoom=0;lt.slide_length=0;
@@ -57,7 +67,7 @@ static int lt_length(void){
  return (int)((((int64_t)(te.s1-te.s0)<<16)+lt.rate/2)/lt.rate);
 }
 // Source trims and Tape placement are independent. The original stays at zero.
-static int lt_in(void){return te.s0+(tape_src>=0?lt.offset:0);}
+static int lt_in(void){return te.s0+lt.offset;}
 static int lt_out(void){return lt_in()+lt_length();}
 static int lt_time(int sample){
  int n=te.s1-te.s0;
@@ -228,6 +238,15 @@ static void lt_trim(int end,int d,int exact){
  int join=0,caught=0,closest=s,best=clampi((edit_step()*3+3)/4,1,768);
  if(lt.magnetic&&!exact){
   int q=lt_source(lt_nearest(lt_time(s)));
+  if(!end&&tape_src>=0&&context_left<0&&s==lo&&te.s0!=lo){
+   // Quantise the source trim, then keep both Tape endpoints exact.
+   int span=old_out-previous_end;
+   int candidate=te.s1-(int)(((int64_t)span*lt.rate+32768)>>16);
+   if(span>0&&candidate>=0&&candidate<te.s0&&candidate<=hi&&
+      (int64_t)(te.s1-candidate)*4>=span&&te.s1-candidate<=span*4){
+    lt.raw[0]=closest=candidate;gap=span;caught=join=1;
+   }
+  }
   if(end&&gap){
    int candidate=te.s0+(int)(((int64_t)gap*lt.rate+32768)>>16);
    int dist=lt_distance(candidate-s);
@@ -258,12 +277,13 @@ static void lt_trim(int end,int d,int exact){
  if(!end&&tape_src>=0)lt.offset=old_out-lt_length()-te.s0;
  if(join){
   int64_t frames=(int64_t)(te.s1-te.s0)<<16;
+  if(!end)lt.offset=previous_end-te.s0;
   lt.duration=gap;lt.rate=(int)(frames/lt.duration);
   lt.rawrate=lt.rate;lt.rest=(int)(frames-(int64_t)lt.rate*lt.duration);
  }
 }
 static void lt_speed(int d){
- if(d){if(tape_src<0||lt.pin!=2)lt.pin=0;info_at=CYCLES();info_alpha=15;}
+ if(d){if(tape_src<0||lt.pin!=2)lt.pin=0;lt.info_kind=0;info_at=CYCLES();info_alpha=15;}
  // Keep the viewport in Tape time while the white encoder is moving.
  lt.view_lock=1;
  int from=lt.rawrate,x=lt.rawrate=clampi(lt.rawrate+d*512,16384,262144);
@@ -287,9 +307,19 @@ static void lt_speed(int d){
     }
    }else if(dist<best){best=dist;rate=target;duration=n;}
   }
-  for(int v=16384;v<=131072;v*=2){
+  // Catch the first stretch ratio crossed by a fast turn. A Tape
+  // join takes priority. Start the next turn at the actual detent.
+  static const int ratios[]={16384,32768,65536,98304,131072};
+  for(int i=0;i<5&&best;i++){
+   int v=ratios[d>0?i:4-i];
+   if(!lt.stretch&&v==98304)continue;
    if(leaving&&(frames+v/2)/v==targets[0])continue;
    int dist=lt_distance(v-x);
+   if(lt.stretch&&(crosses_join(from,x,v)||(dist<750&&dist<lt_distance(from-v)))){
+    if(!duration||(int)((frames+v/2)/v)!=duration)duration=0;
+    best=0;rate=lt.rawrate=v;break;
+   }
+   if(lt.stretch)continue;
    // Keep a sample-exact ruler or neighbour match when a ratio
    // would differ only by rounding a fractional frame.
    if(duration&&lt_distance((int)((frames+v/2)/v)-duration)<=1)continue;
@@ -327,7 +357,40 @@ static void lt_slide(int delta){
  te.head=clampi(te.head+move,0,te.a1-1);
  lt.raw[0]=start;lt.raw[1]=te.s1;lt.focus=0;
  lt.slide_last=start;lt.slide_length=len;
- if(move&&snap>=0)lt_pulse(snap);
+ if(move&&lt.magnetic&&tape_src>=0&&context_left<0&&lt_in()==previous_end)lt_pulse(te.s0);
+ else if(move&&lt.magnetic&&next_length()&&lt_out()==next_start)lt_pulse(te.s1);
+ else if(move&&snap>=0)lt_pulse(snap);
+}
+// B uses whole detents for edit values. A partial turn never changes another control.
+static int edit_detents(int knob,int delta){
+ int n=lt.turn_acc[knob]+clampi(delta,-65536,65536);
+ lt.turn_acc[knob]=n%1024;
+ return n/1024;
+}
+static void slip_turn(int delta){
+ int d=edit_detents(1,delta);
+ if(!d)return;
+ int shift=clampi(d*edit_step(),-te.s0,te.a1-te.s1);
+ if(!shift){op1_toast(te.s1-te.s0==te.a1?"trim first":"source end");return;}
+ // Move the read window and compensate its Tape offset. Retain the
+ // exact rendered length, even when snapped to a fractional rate.
+ lt.offset-=shift;te.s0+=shift;te.s1+=shift;
+ te.head=clampi(te.head+shift,0,te.a1-1);
+ if(lt.pin){
+  if(lt.pin==2&&tape_src<0)lt.pin_mid+=shift;
+  lt.pin_focus=te.head;
+ }
+ lt.focus=lt.slide_length=lt.flash=0;
+ lt.raw[0]=te.s0;lt.raw[1]=te.s1;
+ lt.view_lock=2;op1_screen_redraw();
+}
+static void shape_turn(int knob,int delta){
+ int d=edit_detents(knob,delta);
+ if(!d)return;
+ if(knob==2)lt.semis=clampi(lt.semis+d,-12,12);
+ else{lt.curve=clampi(lt.curve+d,-16,16);if(lt.fi||lt.fo)wave_session++;}
+ lt.info_kind=knob;info_at=CYCLES();info_alpha=15;
+ op1_screen_redraw();
 }
 static void lt_turn(int k,int d,int sh){
  d=clampi(d,-64,64);
@@ -339,7 +402,7 @@ static void lt_turn(int k,int d,int sh){
   else lt.fo=clampi(lt.fo-d*step,0,len-lt.fi);
  }else if(k==1){
   lt_slide(d*step*4);
- }else if(k==2)lt_speed(d);
+ }else if(k==2)lt_speed(-d); // Clockwise moves OUT to the right.
  else if(k==3){
   te.gain_db2=clampi(te.gain_db2+d,-48,12);
   lt.level=gain_q16(te.gain_db2)/2;
@@ -397,7 +460,15 @@ static void lt_coast_tick(void){
  if(sh&&!shift_held&&!coast.pending)lt.focus=0;
  op1_screen_redraw();
 }
-/* Ease-in/out using a Q14 smoothstep. */
+// Shared by the plotted curve, peak envelope, preview and offline render.
+static int fade_shape(int q){
+ int sq=q*q>>14;
+ int base=(sq*(49152-2*q))>>13;
+ int c=lt.curve;
+ if(!c)return base;
+ int target=c<0?2*sq:4*q-2*sq;
+ return clampi(base+((target-base)*lt_distance(c)>>4),0,32768);
+}
 static int lt_env(int s){
  int x=s-te.s0,n=lt.fi;
  if(x>=n){x=te.s1-1-s;n=lt.fo;}
@@ -405,7 +476,7 @@ static int lt_env(int s){
  if(!n||x>=n)return 32768;
  if(x<=0)return 0;
  int q=(int)(((int64_t)x<<14)/n);
- return ((q*q>>14)*(49152-2*q))>>13;
+ return fade_shape(q);
 }
 static int lt_read(int s,int disk){
  s=clampi(s,te.s0,te.s1-1);
@@ -428,9 +499,14 @@ static int lt_interp(int s,int frac,int disk){
 }
 static int lt_sample(int s,int frac,int phase,int disk){
  int v;
- if(lt.stretch&&lt.rate!=65536){
+ if((lt.stretch&&lt.rate!=65536)||lt.semis){
+  // Q15 semitone ratios. The grain read rate changes independently
+  // of the playback cursor, so no duration or snap is recalculated.
+  static const int pitch[]={16384,17358,18390,19484,20643,21870,23170,24548,26008,27554,29193,30929,32768,34716,36781,38968,41285,43740,46341,49097,52016,55109,58386,61858,65536};
+  int rate=lt.stretch?65536:lt.rate;
+  if(lt.semis)rate=(int)(((int64_t)rate*pitch[lt.semis+12]+16384)>>15);
   // Two overlapping 1024-frame grains, complementary triangular windows.
-  int a=phase&511,delta=(65536-lt.rate)*(lt.reverse?-1:1);
+  int a=phase&511,delta=(rate-lt.rate)*(lt.reverse?-1:1);
   int u=frac+(a-512)*delta,w=frac+a*delta;
   int p=lt_interp(s+(u>>16),u&65535,disk);
   int q=lt_interp(s+(w>>16),w&65535,disk);
@@ -461,7 +537,14 @@ static void lt_blue(int delta){
  int v=te.scrub;
  if((v>0&&delta<0)||(v<0&&delta>0))v=0;
  int scale=lt.zoom>0?clampi(lt.zoom/6,0,6):0;
- te.scrub=clampi(v+(delta*32)/(1<<scale),-524288,524288);
+ if(tape_controls){
+  if(!te.scrub)scrub_speed=0;
+  // Smooth response across the six zoom steps per octave.
+  static const int gain[]={1024,912,813,724,645,575};
+  int z=clampi(lt.zoom,0,36);
+  int dv=clampi(delta,-65536,65536)*gain[z%6]/(64<<scale);
+  te.scrub=clampi(v+dv,-524288,524288);
+ }else te.scrub=clampi(v+(delta*32)/(1<<scale),-524288,524288);
 }
 // Ramp to 2x in ~230 ms. Zooming in reduces the shuttle speed.
 static int lt_shuttle_speed(int held){
@@ -488,19 +571,24 @@ static void lt_shuttle(int16_t*l,int16_t*r){
  int dir=lt.wind,vel=te.scrub;
  if(dir&&lt.held<160)lt.held++;
  int speed=dir?dir*lt_shuttle_speed(lt.held):vel;
+ int smooth=tape_controls&&!dir&&!lt.tail;
+ int start=smooth?scrub_speed:speed;
+ if(smooth)speed=start+(vel-start)/4;
  int gain=dir?20000:lt.tail?clampi(lt_distance(vel)*2,0,20000):clampi(lt_distance(vel)*16,0,32767);
  for(int i=0;i<64;i++){
   int a=rd(te.head),b=rd(te.head+1);
   int v=a+(((b-a)*(int)(te.hfrac>>1))>>15);
   l[i]=r[i]=speed?(v*gain)>>15:0;
-  int f=(int)te.hfrac+speed,next=te.head+(f>>16);
+  int step=smooth?start+((speed-start)*(i+1))/64:speed;
+  int f=(int)te.hfrac+step,next=te.head+(f>>16);
   if(next<0||next>=te.a1){
-   te.head=clampi(next,0,te.a1-1);te.hfrac=0;speed=0;
+   te.head=clampi(next,0,te.a1-1);te.hfrac=0;start=speed=0;
   }else{te.head=next;te.hfrac=f&65535;}
  }
  // 64-frame blocks at 44.1 kHz. Stop at the edges without a DC tail.
  if(!dir&&te.scrub==vel){
-  int next=lt.tail?speed*63/64:speed*31/32;
+  int next=lt.tail?speed*63/64:smooth?(speed?vel*63/64:0):speed*31/32;
+  if(smooth)scrub_speed=speed;
   te.scrub=lt_distance(next)<(lt.tail?96:128)?0:next;
   if(lt.tail&&!te.scrub){
    lt.tail=0;te.hfrac=0;
@@ -540,7 +628,7 @@ static void lt_block(int16_t *l,int16_t *r){
     // The brake always changes pitch. Crossfade out of granular mode.
     int dry=lt_interp(pos,sub&65535,0);
     dry=((dry*lt_env(te.head))>>15)*lt.level>>15;
-    if(lt.stretch&&left>BRAKE_FRAMES-256){
+    if((lt.stretch||lt.semis)&&left>BRAKE_FRAMES-256){
      int wet=lt_sample(pos,sub&65535,lt.phase,0);
      dry+=((wet-dry)*(left-BRAKE_FRAMES+256))>>8;
     }
